@@ -8,7 +8,7 @@ sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
   podman=4.9.3+ds1-1ubuntu0.2 uidmap=1:4.13+dfsg1-4ubuntu3.2 build-essential=12.10ubuntu1 \
   pkg-config=1.8.1-2build1 clang=1:18.0-59~exp2 libclang-dev=1:18.0-59~exp2 \
-  libpcap0.8-dev=1.10.4-4.1ubuntu3.2 udev=255.4-1ubuntu8.18 libudev1=255.4-1ubuntu8.18
+  libpcap0.8-dev=1.10.4-4.1ubuntu3.2 udev=255.4-1ubuntu8.19 libudev1=255.4-1ubuntu8.19
 # udev and libudev1 are pinned as a pair: udev depends on libudev1 (= exact same
 # upstream version), so a floating libudev1 turns every udev security update into a
 # dependency conflict here. Bump both pins together.

@@ -244,3 +244,115 @@ fn rejects_foreign_versions_and_required_values() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn pinned_reader_bounds_wal_and_publishes_loss_on_recovery() -> Result<()> {
+    let dir = TempDir::new()?;
+    let path = dir.path().join("s");
+    let mut w = Writer::open(&path, "B", "W", stamp(0), Limits::default())?;
+    let mut db = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let pin = db.transaction()?;
+    let pinned: i64 = pin.query_row("SELECT head_rev FROM history_window", [], |r| r.get(0))?;
+    let mut pressure = false;
+    for t in 1..500 {
+        if let Err(e) = w.publish(&[diagnostic(t)?], stamp(t)) {
+            assert!(e.to_string().contains("pins the WAL"), "{e}");
+            pressure = true;
+            break;
+        }
+    }
+    assert!(pressure, "pinned reader did not bound WAL");
+    assert_eq!(w.pending_loss(), [Source::Host]);
+    assert_eq!(
+        pin.query_row("SELECT head_rev FROM history_window", [], |r| r
+            .get::<_, i64>(0))?,
+        pinned
+    );
+    let physical = std::fs::read_dir(dir.path())?
+        .try_fold(0, |sum, e| std::io::Result::Ok(sum + e?.metadata()?.len()))?;
+    assert!(
+        physical <= HISTORY_BYTES,
+        "store and sidecars consumed {physical} bytes"
+    );
+    pin.commit()?;
+    w.publish(&[diagnostic(999)?], stamp(999))?;
+    assert!(w.pending_loss().is_empty());
+    let s = Reader::open(&path)?.snapshot()?;
+    let lost = s
+        .coverage
+        .iter()
+        .find(|r| r.covered_source == Source::Host)
+        .unwrap();
+    assert_eq!(lost.coverage_state, CoverageState::Lost);
+    assert_eq!(lost.gaps.len(), 1);
+    assert_eq!(lost.gaps[0].1, None);
+    Ok(())
+}
+#[test]
+fn interrupted_floor_switch_is_atomic() -> Result<()> {
+    use std::{env, fs, process::Command, thread};
+    if let Some(path) = env::var_os("BRRD_FLOOR_CHILD") {
+        let path = std::path::PathBuf::from(path);
+        let mut w = Writer::open(
+            &path,
+            "B",
+            "W",
+            stamp(0),
+            Limits {
+                bytes: HISTORY_BYTES,
+                age_s: 1,
+            },
+        )?;
+        w.running(stamp(0))?;
+        let ready = path.with_extension("ready");
+        let hold = move || {
+            fs::write(&ready, "ready").unwrap();
+            thread::sleep(Duration::from_secs(30));
+            false
+        };
+        if env::var_os("BRRD_BEFORE_COMMIT").is_some() {
+            w.db.commit_hook(Some(hold))?;
+            w.publish(&[diagnostic(2000)?], stamp(2000))?;
+        } else {
+            w.publish(&[diagnostic(2000)?], stamp(2000))?;
+            hold();
+        }
+        return Ok(());
+    }
+    for before in [true, false] {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("s");
+        let mut cmd = Command::new(env::current_exe()?);
+        cmd.args([
+            "--exact",
+            "writer_tests::interrupted_floor_switch_is_atomic",
+        ])
+        .env("BRRD_FLOOR_CHILD", &path);
+        if before {
+            cmd.env("BRRD_BEFORE_COMMIT", "1");
+        }
+        let mut child = cmd.spawn()?;
+        let start = Instant::now();
+        while !path.with_extension("ready").exists() {
+            assert!(child.try_wait()?.is_none());
+            if start.elapsed() > Duration::from_secs(10) {
+                child.kill()?;
+                child.wait()?;
+                return Err("floor switch timeout".into());
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        child.kill()?;
+        child.wait()?;
+        let s = Reader::open(&path)?.snapshot()?;
+        let h = &s.history_window[0];
+        assert_eq!(
+            (h.head_rev, h.floor_rev),
+            if before { (2, 0) } else { (3, 2) }
+        );
+        assert_eq!(s.replay_base[0].floor_rev, h.floor_rev);
+        let w = Writer::open(&path, "B", "W2", stamp(3000), Limits::default())?;
+        assert_eq!(w.head().head_rev, h.head_rev + 1);
+    }
+    Ok(())
+}

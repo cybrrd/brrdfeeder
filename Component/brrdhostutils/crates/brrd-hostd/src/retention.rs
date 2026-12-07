@@ -43,6 +43,7 @@ impl History {
         rows: &BaseImages,
         head: &mut HistoryWindow,
         events: &mut [Event],
+        image_budget: u64,
     ) -> Result<(Option<ReplayBase>, usize, u64)> {
         let mut next_base = None;
         let mut retired = 0;
@@ -63,7 +64,7 @@ impl History {
                 .saturating_add(snapshot_bytes.max(base_bytes))
                 .saturating_add(512);
             let next = self.suffix.get(retired);
-            if used <= head.byte_limit
+            if used <= head.byte_limit.min(image_budget)
                 && !next.is_some_and(|r| r.expired(&head.evidence.boot_id, now, head.age_limit_s))
             {
                 return Ok((next_base, retired, new_bytes));

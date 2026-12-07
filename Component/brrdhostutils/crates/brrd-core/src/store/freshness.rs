@@ -114,6 +114,35 @@ impl Snapshot {
             Freshness::Stale
         }
     }
+    /// The envelope and coverage describe their own status and have no recursive dependency.
+    pub fn writer_freshness(&self, clock: Clock<'_>) -> Freshness {
+        match self.writer_status(clock).state {
+            WriterState::Unavailable => Freshness::Unavailable,
+            WriterState::Running => Freshness::Current,
+            _ => Freshness::Stale,
+        }
+    }
+    pub fn coverage_freshness(&self, source: Source, clock: Clock<'_>) -> Freshness {
+        if !self.coverage.iter().any(|r| r.covered_source == source) {
+            return Freshness::Unavailable;
+        }
+        if self.writer_status(clock).state == WriterState::Running && self.observing(source, clock)
+        {
+            Freshness::Current
+        } else {
+            Freshness::Stale
+        }
+    }
+    /// An unknown age in the retained interval remains visible after a boot change.
+    pub fn history_age_verified(&self, clock: Clock<'_>) -> bool {
+        self.events.iter().all(|e| {
+            if e.boot_id == clock.boot {
+                e.observed_ms <= clock.ms
+            } else {
+                e.utc_trusted.0 && utc_age(clock, e.observed_utc_ms).is_some()
+            }
+        })
+    }
     pub fn slot_freshness(&self, row: Option<&SlotStatus>, clock: Clock<'_>) -> Freshness {
         if row.is_some_and(|r| r.state == SlotState::Active)
             && !self.observing(Source::Engine, clock)

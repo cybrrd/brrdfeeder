@@ -6,6 +6,7 @@ mod freshness;
 pub mod layout;
 mod model;
 mod read;
+mod validate;
 pub use freshness::*;
 use layout::{Layout, TABLES};
 pub use model::*;
@@ -13,6 +14,7 @@ use rusqlite::{Connection, OpenFlags, Transaction, types::ValueRef};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{fmt, path::Path};
+pub use validate::validate_image;
 
 pub const SCHEMA_VERSION: i64 = 1;
 pub const RECONCILE_MS: u64 = 45_000;
@@ -80,6 +82,7 @@ impl Reader {
         {
             return Err(invalid("unknown payload version"));
         }
+        validate::validate_history(&result)?;
         tx.commit()?;
         Ok(result)
     }
@@ -124,6 +127,9 @@ fn read_table<T: DeserializeOwned>(
                 _ => return Err(invalid(format!("{}.{}", table.name, col.name))),
             };
             fields.insert(col.name.into(), value);
+        }
+        if table.state {
+            validate_image(table.name, &fields.clone().into_iter().collect())?;
         }
         result.push(serde_json::from_value(Value::Object(fields)).map_err(invalid)?);
     }

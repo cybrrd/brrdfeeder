@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Macawi LLC
 //! Single-writer publication of unit-local observations. All readers use SQLite directly.
 #![forbid(unsafe_code)]
+mod budget;
 mod database;
 mod observation;
 mod retention;
@@ -41,12 +42,14 @@ impl Default for Limits {
 
 pub struct Writer {
     db: Connection,
+    disk: budget::DiskBudget,
     _owner: File,
     boot: String,
     id: String,
     head: HistoryWindow,
     rows: BaseImages,
     history: History,
+    pending_loss: Vec<Source>,
 }
 pub fn new_token() -> Result<String> {
     Ok(std::fs::read_to_string("/proc/sys/kernel/random/uuid")?
@@ -116,6 +119,8 @@ impl Writer {
         owner
             .try_lock()
             .map_err(|e| format!("cannot acquire writer lock: {e}"))?;
+        let path = std::fs::canonicalize(path)?;
+        let path = path.as_path();
         let mut db = Connection::open(path)?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version != SCHEMA_VERSION
@@ -134,6 +139,7 @@ impl Writer {
             return Err("store requires WAL".into());
         }
         db.file_control(DEFAULT_NAME, FileControl::PersistWal(&mut 1))?;
+        let disk = budget::DiskBudget::configure(&db, path)?;
         if version == 0 {
             genesis(&mut db, boot, id, time, limits)?;
         }
@@ -155,7 +161,7 @@ impl Writer {
         {
             return Err("checkpoint disagrees with envelope".into());
         }
-        let mut rows = history.base.payload.clone();
+
         let mut seq = head.base_last_seq;
         let mut rev = head.floor_rev;
         for group in s.events.chunk_by(|a, b| a.revision == b.revision) {
@@ -165,7 +171,6 @@ impl Writer {
                 if e.seq != seq || e.revision != rev || e.stream_gen != head.stream_gen {
                     return Err("retained history gap".into());
                 }
-                apply(&mut rows, e)?;
             }
             let batch = Revision::new(group.to_vec())?;
             history.suffix_bytes += batch.bytes;
@@ -189,19 +194,30 @@ impl Writer {
         live!(preferences);
         live!(migration);
         live.insert("history_window".into(), vec![image(&head)?]);
-        if seq != head.head_seq || rev != head.head_rev || live != rows {
+        if seq != head.head_seq || rev != head.head_rev {
             return Err("retained history disagrees with snapshot".into());
         }
         let mut w = Self {
             db,
+            disk,
             _owner: owner,
             boot: boot.into(),
             id: id.into(),
             head,
-            rows,
+            rows: live,
             history,
+            pending_loss: Vec::new(),
         };
         w.lifecycle(Lifecycle::Starting, time)?;
+        let mut verified = w.history.base.payload.clone();
+        for batch in &w.history.suffix {
+            for event in &batch.events {
+                apply(&mut verified, event)?;
+            }
+        }
+        if verified != w.rows {
+            return Err("retained history disagrees with snapshot".into());
+        }
         Ok(w)
     }
     pub fn head(&self) -> &HistoryWindow {
@@ -211,9 +227,11 @@ impl Writer {
         &self.rows
     }
     pub fn running(&mut self, now: Stamp) -> Result<()> {
+        self.flush_losses(now)?;
         self.lifecycle(Lifecycle::Running, now)
     }
     pub fn stop(mut self, now: Stamp) -> Result<()> {
+        self.flush_losses(now)?;
         self.lifecycle(Lifecycle::Stopped, now)
     }
     fn lifecycle(&mut self, state: Lifecycle, now: Stamp) -> Result<()> {
@@ -262,9 +280,76 @@ impl Writer {
     /// Commit each slice immediately. An error leaves the failing batch unchanged;
     /// the caller can use the durable head to identify previously completed batches.
     pub fn publish(&mut self, items: &[Observation], now: Stamp) -> Result<()> {
+        self.flush_losses(now)?;
         for batch in items.chunks(BATCH_RECORDS) {
-            self.commit(batch, None, now)?;
+            if let Err(error) = self.commit(batch, None, now) {
+                if error.is::<rusqlite::Error>() || error.is::<std::io::Error>() {
+                    for obs in batch {
+                        if !self.pending_loss.contains(&obs.source) {
+                            self.pending_loss.push(obs.source);
+                        }
+                    }
+                    // The storage fault may still be active. Keep the notice for the next commit.
+                    let _ = self.flush_losses(now);
+                }
+                return Err(error);
+            }
         }
+        Ok(())
+    }
+    /// Sources whose rows could not be durably published. A successful loss
+    /// notice leaves them lost until a producer supplies positive evidence.
+    pub fn pending_loss(&self) -> &[Source] {
+        &self.pending_loss
+    }
+    fn flush_losses(&mut self, now: Stamp) -> Result<()> {
+        if self.pending_loss.is_empty() {
+            return Ok(());
+        }
+        let mut notices = Vec::new();
+        for (offset, source) in self.pending_loss.iter().enumerate() {
+            let name = serde_json::to_value(source)?;
+            let old = self
+                .rows
+                .get("coverage")
+                .into_iter()
+                .flatten()
+                .find(|r| r.get("covered_source") == Some(&name));
+            let mut coverage = match old {
+                Some(row) => serde_json::from_value(serde_json::to_value(row)?)?,
+                None => Coverage {
+                    evidence: self.head.evidence.clone(),
+                    covered_source: *source,
+                    epoch: 1,
+                    coverage_state: CoverageState::Starting,
+                    last_positive_ms: None,
+                    deadline_ms: None,
+                    gaps: vec![],
+                },
+            };
+            if coverage.evidence.boot_id != self.boot || coverage.evidence.writer_id != self.id {
+                coverage.last_positive_ms = None;
+            }
+            coverage.coverage_state = CoverageState::Lost;
+            coverage.deadline_ms = Some(now.ms);
+            coverage.evidence.valid_until_ms = None;
+            if !coverage.gaps.last().is_some_and(|g| g.1.is_none()) {
+                coverage
+                    .gaps
+                    .push((advance(self.head.head_seq + offset as u64)?, None));
+            }
+            notices.push(Observation {
+                kind: EventKind::SourceLost,
+                source: Source::Writer,
+                method: Method::Event,
+                time: now,
+                reason: "Observation commit failed".into(),
+                detail: image(&json!({"covered_source":source,"epoch":coverage.epoch}))?,
+                changes: vec![Mutation::Put(Box::new(Row::Coverage(coverage)))],
+            });
+        }
+        self.commit(&notices, None, now)?;
+        self.pending_loss.clear();
         Ok(())
     }
     fn commit(
@@ -316,6 +401,7 @@ impl Writer {
                         if let Some(v) = valid {
                             data.insert("valid_until_ms".into(), v);
                         }
+                        validate_image(name, &data)?;
                         (name, key(name, &data)?, Some(data))
                     }
                     Mutation::Delete { table, key }
@@ -373,8 +459,11 @@ impl Writer {
             .payload
             .changes
             .push(change);
-        let (base, retired, bytes) = self.history.plan(now, &rows, &mut head, &mut events)?;
+        let (base, retired, bytes) =
+            self.history
+                .plan(now, &rows, &mut head, &mut events, self.disk.image_budget)?;
         rows.insert("history_window".into(), vec![image(&head)?]);
+        self.disk.before_commit(&self.db)?;
         let tx = self.db.transaction()?;
         for e in &events {
             for ch in &e.payload.changes {

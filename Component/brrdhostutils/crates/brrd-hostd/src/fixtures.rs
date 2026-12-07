@@ -178,7 +178,7 @@ fn code(f: Freshness) -> &'static str {
 
 #[test]
 fn two_readers_at_revisions_10_and_11() -> Result<()> {
-    let mut f = Fixture::new()?;
+    let f = Fixture::new()?;
     let base = f.compare("B", 12000)?;
     assert_eq!(
         base[1],
@@ -269,20 +269,42 @@ fn two_readers_at_revisions_10_and_11() -> Result<()> {
             ],
         },
     };
-    let tx = f.db.transaction()?;
-    for c in &event.payload.changes {
-        if let Some(r) = &c.after {
-            save(&tx, &c.table, r)?
-        } else {
-            remove(&tx, &c.table, &c.key)?
-        }
-    }
-    save(&tx, "events", &image(&event)?)?;
-    assert_eq!(
-        Reader::open(&f.path)?.snapshot()?.history_window[0].head_rev,
-        10
-    );
-    tx.commit()?;
+    let db = Connection::open(&f.path)?;
+    let file = OpenOptions::new().read(true).write(true).open(&f.path)?;
+    file.try_lock()?;
+    let disk = budget::DiskBudget::configure(&db, &f.path)?;
+    // The register begins in an existing writer incarnation.
+    let mut writer = Writer::load(&f.path, db, disk, file, "B", "W")?;
+    let time = Stamp {
+        ms: 13000,
+        utc_ms: None,
+    };
+    let observation = Observation {
+        kind: event.kind,
+        source: event.source,
+        method: event.method,
+        time,
+        reason: event.reason.clone(),
+        detail: event.payload.detail.clone(),
+        changes: vec![
+            Mutation::Delete {
+                table: "devices",
+                key: vec![json!("B"), json!(7)],
+            },
+            Mutation::Put(Box::new(Row::Slot(gps))),
+        ],
+    };
+    let path = f.path.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    writer.db.commit_hook(Some(move || {
+        let before = Reader::open(&path)
+            .and_then(|mut r| r.snapshot())
+            .map(|s| s.history_window[0].head_rev);
+        tx.send(before).is_err()
+    }))?;
+    writer.publish(&[observation], time)?;
+    assert_eq!(rx.recv()??, 10);
+    assert_eq!(f.read()?.events, vec![event]);
     let post = f.compare("B", 14000)?;
     assert_eq!(
         post[1],
@@ -321,5 +343,67 @@ INSERT INTO receiver_status(revision,boot_id,writer_id,boot_count,source,method,
     assert_eq!(f.compare("B", 25001)?[5], json!([9, "stale", "Last known"]));
     f.db.execute_batch("UPDATE coverage SET coverage_state='lost' WHERE covered_source='engine'")?;
     assert_eq!(f.compare("B", 25001)?[1][4], "current");
+    Ok(())
+}
+
+#[test]
+fn writer_coverage_and_row_expiry_are_separate() -> Result<()> {
+    let f = Fixture::new()?;
+    let clock = Clock {
+        boot: "B",
+        ms: 12000,
+        trusted_utc_ms: None,
+    };
+    for (change, expected_writer, expected_source, expected_row) in [
+        (
+            "",
+            WriterState::Running,
+            Freshness::Current,
+            Freshness::Current,
+        ),
+        (
+            "UPDATE coverage SET coverage_state='lost'",
+            WriterState::Running,
+            Freshness::Stale,
+            Freshness::Stale,
+        ),
+        (
+            "UPDATE coverage SET coverage_state='observing', deadline_ms=11999",
+            WriterState::Running,
+            Freshness::Stale,
+            Freshness::Stale,
+        ),
+        (
+            "UPDATE coverage SET deadline_ms=70000;UPDATE slots SET valid_until_ms=11999",
+            WriterState::Running,
+            Freshness::Current,
+            Freshness::Stale,
+        ),
+        (
+            "UPDATE slots SET valid_until_ms=NULL, state='active' WHERE slot='gps'",
+            WriterState::Running,
+            Freshness::Current,
+            Freshness::Stale,
+        ),
+        (
+            "UPDATE history_window SET replay_state='rebuilding'",
+            WriterState::Rebuilding,
+            Freshness::Stale,
+            Freshness::Stale,
+        ),
+        (
+            "UPDATE history_window SET lifecycle='stopped'",
+            WriterState::Stopped,
+            Freshness::Stale,
+            Freshness::Stale,
+        ),
+    ] {
+        f.db.execute_batch(change)?;
+        let s = f.read()?;
+        let gps = s.slots.iter().find(|r| r.slot == Slot::Gps);
+        assert_eq!(s.writer_status(clock).state, expected_writer);
+        assert_eq!(s.coverage_freshness(Source::Host, clock), expected_source);
+        assert_eq!(s.slot_freshness(gps, clock), expected_row, "{change}");
+    }
     Ok(())
 }

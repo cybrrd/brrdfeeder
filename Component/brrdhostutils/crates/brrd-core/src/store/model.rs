@@ -395,7 +395,7 @@ pub struct ReplayBase {
     pub payload_version: u64,
     pub payload: BaseImages,
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Snapshot {
     pub model_evidence: Vec<ModelEvidence>,
     pub devices: Vec<Device>,

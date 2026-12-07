@@ -3,6 +3,7 @@
 //! Schema v1 of the local observation store.
 #![forbid(unsafe_code)]
 mod freshness;
+mod json;
 pub mod layout;
 mod model;
 mod read;
@@ -28,6 +29,7 @@ pub const REPORT_INTERVALS: u64 = 3;
 #[derive(Debug)]
 pub enum StoreError {
     Absent,
+    MissingWalSidecars,
     Incompatible(String),
     Io(std::io::Error),
     Sql(rusqlite::Error),
@@ -35,6 +37,7 @@ pub enum StoreError {
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MissingWalSidecars => write!(f, "WAL sidecars unavailable"),
             Self::Absent => write!(f, "Store absent"),
             Self::Incompatible(reason) => write!(f, "Incompatible schema: {reason}"),
             Self::Io(e) => e.fmt(f),
@@ -55,9 +58,30 @@ fn invalid(e: impl fmt::Display) -> StoreError {
 pub struct Reader(Connection);
 impl Reader {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        match path.try_exists() {
-            Ok(false) => return Err(StoreError::Absent),
-            Err(e) => return Err(StoreError::Io(e)),
+        use std::io::Read;
+        let mut file = std::fs::File::open(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                StoreError::Absent
+            } else {
+                StoreError::Io(e)
+            }
+        })?;
+        // SQLite permits even a read-only connection to create missing WAL
+        // sidecars in a writable directory. A v1 writer persists both files.
+        let mut header = [0u8; 20];
+        match file.read_exact(&mut header) {
+            Ok(()) if &header[..16] == b"SQLite format 3\0" && header[18..] == [2, 2] => {
+                for suffix in ["-wal", "-shm"] {
+                    let mut sidecar = path.as_os_str().to_owned();
+                    sidecar.push(suffix);
+                    if !Path::new(&sidecar).try_exists().map_err(StoreError::Io)? {
+                        return Err(StoreError::MissingWalSidecars);
+                    }
+                }
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::UnexpectedEof => {
+                return Err(StoreError::Io(e));
+            }
             _ => (),
         }
         let db = Connection::open_with_flags(
@@ -118,9 +142,7 @@ fn read_table<T: DeserializeOwned>(
                 (ValueRef::Real(n), "REAL") => serde_json::Number::from_f64(n)
                     .map(Value::Number)
                     .ok_or_else(|| invalid(col.name))?,
-                (ValueRef::Text(bytes), "TEXT") if col.json => {
-                    serde_json::from_slice(bytes).map_err(invalid)?
-                }
+                (ValueRef::Text(bytes), "TEXT") if col.json => json::parse(bytes)?,
                 (ValueRef::Text(bytes), "TEXT") => {
                     std::str::from_utf8(bytes).map_err(invalid)?.into()
                 }

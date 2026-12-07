@@ -51,6 +51,26 @@ fn read_committed_wal() {
                 "reader has write access"
             );
         }
+        let plain = Command::new("python3")
+            .args(["-c", include_str!("snapshot.py")])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(
+            plain.status.success(),
+            "{}",
+            String::from_utf8_lossy(&plain.stderr)
+        );
+        assert_eq!(
+            serde_json::to_value(&s).unwrap(),
+            serde_json::from_slice::<serde_json::Value>(&plain.stdout).unwrap()
+        );
+        eprintln!(
+            "reader uid {}, store uid {}, revision {}",
+            fs::metadata("/proc/self").unwrap().uid(),
+            path.metadata().unwrap().uid(),
+            expected
+        );
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let sql: i64 = db
             .query_row("SELECT head_rev FROM history_window", [], |r| r.get(0))
@@ -76,7 +96,7 @@ fn fresh_reader(path: &Path, probe: &Path) -> Result<String> {
         Command::new(probe)
     };
     let output = cmd
-        .args(["--exact", "read_committed_wal"])
+        .args(["--exact", "read_committed_wal", "--nocapture"])
         .env("BRRD_FIXTURE_STORE", path)
         .env("BRRD_FIXTURE_REV", w.head_rev.to_string())
         .output()?;
@@ -86,6 +106,7 @@ fn fresh_reader(path: &Path, probe: &Path) -> Result<String> {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
     Ok(w.evidence.writer_id.clone())
 }
 #[test]

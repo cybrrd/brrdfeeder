@@ -143,6 +143,27 @@ impl Writer {
         if version == 0 {
             genesis(&mut db, boot, id, time, limits)?;
         }
+        let mut w = Self::load(path, db, disk, owner, boot, id)?;
+        w.lifecycle(Lifecycle::Starting, time)?;
+        let mut verified = w.history.base.payload.clone();
+        for batch in &w.history.suffix {
+            for event in &batch.events {
+                apply(&mut verified, event)?;
+            }
+        }
+        if verified != w.rows {
+            return Err("retained history disagrees with snapshot".into());
+        }
+        Ok(w)
+    }
+    fn load(
+        path: &Path,
+        db: Connection,
+        disk: budget::DiskBudget,
+        owner: File,
+        boot: &str,
+        id: &str,
+    ) -> Result<Self> {
         let s = Reader::open(path)?.snapshot()?;
         let head = s
             .history_window
@@ -197,7 +218,7 @@ impl Writer {
         if seq != head.head_seq || rev != head.head_rev {
             return Err("retained history disagrees with snapshot".into());
         }
-        let mut w = Self {
+        Ok(Self {
             db,
             disk,
             _owner: owner,
@@ -207,18 +228,7 @@ impl Writer {
             rows: live,
             history,
             pending_loss: Vec::new(),
-        };
-        w.lifecycle(Lifecycle::Starting, time)?;
-        let mut verified = w.history.base.payload.clone();
-        for batch in &w.history.suffix {
-            for event in &batch.events {
-                apply(&mut verified, event)?;
-            }
-        }
-        if verified != w.rows {
-            return Err("retained history disagrees with snapshot".into());
-        }
-        Ok(w)
+        })
     }
     pub fn head(&self) -> &HistoryWindow {
         &self.head
@@ -282,7 +292,8 @@ impl Writer {
     pub fn publish(&mut self, items: &[Observation], now: Stamp) -> Result<()> {
         self.flush_losses(now)?;
         for batch in items.chunks(BATCH_RECORDS) {
-            if let Err(error) = self.commit(batch, None, now) {
+            let records = observation::coalesce(batch)?;
+            if let Err(error) = self.commit(&records, None, now) {
                 if error.is::<rusqlite::Error>() || error.is::<std::io::Error>() {
                     for obs in batch {
                         if !self.pending_loss.contains(&obs.source) {
@@ -447,9 +458,12 @@ impl Writer {
         head.evidence.observed_ms = now.ms;
         head.evidence.observed_utc_ms = now.utc_ms;
         head.evidence.utc_trusted = Flag(now.utc_ms.is_some());
-        head.lease_until_ms = now.ms.saturating_add(LEASE_MS);
         if let Some(s) = state {
-            head.lifecycle = s
+            head.lifecycle = s;
+            head.lease_until_ms = now.ms.saturating_add(LEASE_MS);
+        } else {
+            head.evidence.reason.clone_from(&self.head.evidence.reason);
+            head.evidence.method = self.head.evidence.method;
         }
         let k = vec![json!(head.stream_gen)];
         let change = replace(&mut rows, "history_window", &k, Some(image(&head)?))?;

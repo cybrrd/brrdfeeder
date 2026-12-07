@@ -28,9 +28,11 @@
 
 [Decided: Slots 27, 38, 52–53, 60–61; inventory 119] **Release A.** The system SHALL maintain one catalogue. Each supported model has an onboarding bundle holding platform requirements and operating information. Deliver catalogue updates to installed units.
 
+[Decided: reviewer, 7 Dec 2026] Deliver signed per-model files in the host package as one verified catalogue. Adding a model requires a package release. O3 defines catalogue approval and withdrawal.
+
 #### Scenario: Newly approved model arrives in the field
 
-- [Proposed] **WHEN** the unit installs a compatible approved bundle and observes a match in a covered slot
+- [Proposed] **WHEN** the unit installs a compatible host package containing the approved model and observes a match in a covered slot
 - [Proposed] **THEN** it recognises the new model without enrolment or local edits.
 
 ### Requirement: M08 Shared-catalogue engine release

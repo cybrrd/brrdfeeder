@@ -121,7 +121,7 @@
 
 ### Requirement: H13 Receive through a GPS hold
 
-[Decided: Brief 36–39; baseline 1.1–1.5 (76–80)] **later (engine release).** The engine SHALL remain responsible for deciding transmission. Keep Wi-Fi and Bluetooth reception available on eligible hardware through a GPS hold and apply the frozen baseline clearance, retention and replay rules.
+[Decided: Brief 36–39; baseline 1.1–1.5 (76–80)] **later (engine release).** The engine SHALL remain responsible for deciding transmission. Keep Wi-Fi and Bluetooth reception available on eligible hardware through a GPS hold. Use effective clearance at capture for Green admission. Keep uncleared payloads only in bounded local memory and never promote them on recovery. Retain accepted clear captures for replay with their original time and provenance even while GPS remains on hold.
 
 #### Scenario: Both scanning radios receive without GPS clearance
 

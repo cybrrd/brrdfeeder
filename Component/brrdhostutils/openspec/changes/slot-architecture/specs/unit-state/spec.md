@@ -35,7 +35,7 @@
 
 ### Requirement: S04 Independent freshness
 
-[Proposed] **Release A.** brrd-hostd SHALL publish writer lifecycle and per-source coverage. Readers compute row freshness and its operator label using the four-layer vocabulary in design.md, including when the writer cannot answer.
+[Proposed] **Release A.** brrd-hostd SHALL publish writer lifecycle and per-source coverage. Readers compute row freshness and its operator label using the accepted four-layer vocabulary in design.md, including when the writer cannot answer.
 
 #### Scenario: Service disappears without a stop record
 
@@ -53,7 +53,7 @@
 
 ### Requirement: S06 Reconciliation and evidence provenance
 
-[Proposed] **Release A.** brrd-hostd SHALL subscribe before enumerating. Compare host observations with the tables on a fixed 45-second period and on source recovery. Commit each verified mismatch as a missed-event record with its correction. Every row carries the evidence source, method (event or reconcile), last observation time, boot ID and counter defined by S07.
+[Proposed] **Release A.** brrd-hostd SHALL subscribe before enumerating. Compare host observations with the tables every 45 seconds and on source recovery. The period is a trial value until measured on a bench unit. Commit each verified mismatch as a missed-event record with its correction. Every row carries the evidence source, method (event or reconcile), last observation time, boot ID and counter defined by S07.
 
 #### Scenario: Removal notification is lost
 

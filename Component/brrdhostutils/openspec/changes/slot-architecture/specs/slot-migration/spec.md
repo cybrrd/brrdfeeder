@@ -4,6 +4,8 @@
 
 [Proposed] Specify how field installations acquire one binding authority.
 
+The mechanics of unattended delivery are specified separately in the host package delivery change.
+
 ## ADDED Requirements
 
 ### Requirement: U01 One unattended delivery

@@ -26,7 +26,7 @@
 
 ### Requirement: L03 Removal
 
-[Proposed] **Release B.** brrd-hostd SHALL commit invalidation of a departed attachment and reconsider alternatives within 500 ms of receipt of its removal notification. The short bound limits the time readers could act on a disconnected receiver. A missed notification follows the separate 45-second reconciliation schedule.
+[Proposed] **Release B.** brrd-hostd SHALL commit invalidation of a departed attachment and reconsider alternatives within 500 ms of receipt of its removal notification. The short bound limits the time readers could act on a disconnected receiver. A missed notification follows the 45-second reconciliation schedule. Both bounds are trial values until measured on a bench unit.
 
 #### Scenario: Last receiver removed
 

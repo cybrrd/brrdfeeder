@@ -6,9 +6,13 @@ Vocabulary for the decisions below is defined in the [design glossary](design.md
 
 In a statement marked Proposed or Open, SHALL describes the obligation that would apply if adopted. The marker gives its current decision status.
 
-## Questions for decision
+Source labels such as “Slots”, “Brief” and “Addendum” refer to the maintainers’ unpublished design record, and each statement stands on its own.
 
-- [Open] **O3. Who has authority to onboard, approve and withdraw a model?** Assign a catalogue maintainer and release approver. Require match evidence, negative cases, profile, operator instructions and package provenance. Reject new use after withdrawal; retain an existing claim only under an explicitly approved transition. Bundle authority, withdrawal policy and first approved board. (Slots 52–54, 82–83; bundle options 11–13, 36–56.)
+## Decisions and open questions
+
+- [Decided: reviewer, 7 Dec 2026] **O3. Catalogue authority.** For now the reviewer approves the catalogue. Add, change or withdraw a model by pull request with positive and negative match evidence, its profile and operator instructions. Each pull request receives an independent audit like any other change. The first entries are RBM-0003 and RBM-0008. A withdrawn model takes no new use. A unit already using it keeps working and warns.
+
+  [Open] **O3a.** Which key signs the catalogue files?
 
 - [Open] **O4. When may a running engine take a different GPS mapping?** Publish readiness immediately. Prove an existing independent attachment mechanism before promising immediate engine use. If activation needs a container restart, keep it pending until the normal engine start and seek a separate decision on bounded automatic remapping. Acceptance of live GPS replacement in Release B. A pending handoff alone cannot pass an immediate-use gate. (Host service 53–55, 62–66; Brief 53–54; GPS runtime 279–307, 340–349; engine Quadlet 33–34, 57–59.)
 
@@ -18,7 +22,9 @@ In a statement marked Proposed or Open, SHALL describes the obligation that woul
 
 - [Open] **O7. Which legacy models and ownership boundaries enter radio enforcement?** Use the observed keys as review inputs; qualify each bundle and the transition for any existing noncatalogued adapter. Keep the dedicated-unit aim while preserving other host devices and owner opt-outs. Radio catalogue freeze and release communications; the earlier two-adapter intent, three actual Bluetooth products and broad Wi-Fi discovery differ. (Catalogue draft 7, 13–25, 39–43; inventory 33–36, 103–111; Slots 29, 77, 80; baseline 8.4 (204).)
 
-- [Open] **O8. What limits, state vocabulary and operator rights should the release guarantee?** Review the SQLite schema v1 and two-reader fixtures, the four-layer vocabulary and all five latency, batching and retry bounds before freezing them. Trial the retention and freshness bounds in the design. Keep unselect as return to automatic. Reserve off for an authorised explicit disable in a later slice. Expose local read-only snapshots and restrict writes to authorised operators. Reader contract freeze, permissions, off semantics and storage qualification. (Slots 44, 63, 95–103; baseline 3.10, 5.3 (146–155, 170–172).)
+- [Decided: reviewer, 7 Dec 2026] **O8. Reader contract.** Release A uses the schema version 1 table layout and state vocabulary as written. Reads are local and read-only. Unselect means return to automatic selection. A true off is deferred. Timing and retention numbers are trial values and freeze only after a bench test has measured them on a unit.
+
+  [Open] **O8a.** What timing and retention limits will the unit bench measurements support?
 
 - [Open] **O9. Which engine release will qualify reception through a GPS hold and the associated GPS diagnostics?** Target the ringed BRRDfeeder release implementing frozen baseline rows 1.1–1.5, 1.11–1.12 and 1.16–1.17. Confirm release assignment, native witnesses and whether one-second and per-constellation reporting ship together or follow. Require no-sky cold start and continuing local Wi-Fi and Bluetooth reception through loss, with the engine applying effective clearance at capture to new Green evidence. Check independent management, the empty clearance tick and drainage of previously admitted evidence. Stop brrd-hostd during reception. Release A reports the existing gate; fulfilling the baseline needs engine and pre-start integration work. (Baseline lines 76–80, 86–87, 91–92; installer lines 5591–5598; main.rs lines 566–590, 662–669, 713–732; Addendum 3, lines 11–15, 22.)
 
@@ -30,7 +36,9 @@ In a statement marked Proposed or Open, SHALL describes the obligation that woul
 
 - [Open] **O10. What fallback and equal-rank rules should apply after catalogue preference?** When the preferred model is absent, use the highest-ranked qualified fallback and retain the declared preference. Qualify ties and local-rule coexistence before cutover. Deterministic selection and a single writer on upgraded units. Earlier phase ordering and native-puck precedence differ from Release B selection. (Slots 27, 60–62; release choices 44–53, 65–76, 84–85; Brief 28, 51; GPS runtime 225–246.)
 
-- [Open] **O11. Which bundle delivery form and later release gates apply?** Deliver signed per-model files as one verified catalogue in the package. Defer independent delivery, extra slot kinds and additional models. Require a separate ring release for engine discovery changes and a separate go for the Red alert. Package contract, radio migration and upstream compatibility. (Slots 52–54, 60–63, 82–83, 95–103; release choices 22, 32; bundle options 27–55; host service 67–71.)
+- [Decided: reviewer, 7 Dec 2026] **O11. Catalogue delivery.** Signed per-model files travel in the host package as one verified catalogue. Delivering models separately from the package is deferred. Adding a model requires a package release.
+
+  [Open] **O11a.** What gates apply to the later engine discovery release and the upstream alert? A separate engine ring release and separate approval for the Red alert remain the proposed gates.
 
 - [Open] **O12. How should stranded stock units count toward unattended adoption?** Retain the stock-helper denominator. Record each unit that cannot fetch its own bridge and any separately authorised assistance; never count assistance as unattended. Require an approved recovery route or evidence of an independent eligible path. Field coverage claim and permission to release. The baseline allows a one-time assisted exception; the current brief requires zero administrator intervention. (Baseline 2.4 (123), 7.2 (190); Brief 37–39; host updater 140–175.)
 
@@ -70,21 +78,21 @@ In a statement marked Proposed or Open, SHALL describes the obligation that woul
 
 ## Release decision gates
 
-[Proposed] **Release A.** O5 gates field delivery on a proven host update route for the intended cohorts. O3 covers signing authority, O8 the snapshot schema, permissions and history budget, O11 catalogue delivery, O12 the stock population and O14 version and promotion. An unconfirmed candidate satisfies A under O13. O4 and O10 first apply in B.
+[Proposed] **Release A.** O5 gates field delivery on a proven host update route for the intended cohorts. Choose the catalogue signing key (O3a) and measure A’s trial limits on a bench unit before freeze (O8a). Verify local read-only access to the accepted v1 layout and verify the catalogue delivered in the host package. O12 covers the stock population and O14 version and promotion. An unconfirmed candidate satisfies A under O13. O4 and O10 first apply in B.
 
-[Proposed] **Release B.** Reconfirm O3, O5, O8, O11 and O14 for B. Resolve O4 for live uptake, O10 for preference, fallback and rule coexistence, O12 for unattended adoption and O13 for model evidence and legacy claims. Confirmed selection requires a qualified model. See [upgrade prerequisites](design.md#release-boundaries). O6 and O7 gate radios, O9 later engine reception. O15 is for engine review.
+[Proposed] **Release B.** Verify B’s catalogue with the key chosen under O3a and qualify host package delivery under O5. Measure B’s trial limits on a unit before freeze (O8a). O14 covers version and promotion. Resolve O4 for live uptake, O10 for preference, fallback and rule coexistence, O12 for unattended adoption and O13 for model evidence and legacy claims. Confirmed selection requires a qualified model. See [upgrade prerequisites](design.md#release-boundaries). O6 and O7 gate radios, O9 later engine reception. O11a concerns later engine discovery and alert gates. O15 is for engine review.
 
 ## Requirement traceability
 
 **Release A** 21, **Release B** 18, **later (radios)** 1, **later (engine release)** 6. Each requirement has one delivery stage; later releases inherit accepted behaviour.
 
-The labels identify records and line numbers in the source index. “None” identifies a proposed mechanism without a governing decision. Scenario details marked proposed are acceptance examples.
+“None” identifies a proposed mechanism without a governing decision. Scenario details marked proposed are acceptance examples.
 
 | Requirement | Stage | Source |
 |---|---|---|
 | M01 | Release A | D-1; Slots 11–17, 37 |
 | M02 | Release A | D-2 to D-5; Brief 41 |
-| M03 | Release A | D-6; Slots 38, 52–53 |
+| M03 | Release A | D-6; Slots 38, 52–53; O3 and O11 |
 | M08 | later (engine release) | D-6; Slots 27, 42, 60–61 |
 | M09 | later (engine release) | D-6; Slots 27, 60–61 |
 | M04 | Release B | D-7; HOSTD-03 |
@@ -113,7 +121,7 @@ The labels identify records and line numbers in the source index. “None” ide
 | U01 | Release A | Brief 15–17, 39; baseline 7.2, 8.1 |
 | U02 | Release B | Brief 55; baseline 3.1, 8.1; adoption algorithm: none |
 | M07 | Release A | Addendum 1, lines 15–17; Addendum 2, lines 14–16; Loop-back 2 item 4 |
-| S05 | Release A | Addendum 1, lines 7–11; Addendum 2, line 12 |
+| S05 | Release A | Addendum 1, lines 7–11; Addendum 2, line 12; O8 |
 | S06 | Release A | Addendum 2, lines 20–25 |
 | S07 | Release A | Addendum 2, lines 25–27 |
 | H07 | Release A | Addendum 2, lines 7–10 |

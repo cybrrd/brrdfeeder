@@ -3,7 +3,9 @@
 [package]
 name = "engine"
 version = "0.9.1"
-edition = "2021"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
 license.workspace = true
 rust-version.workspace = true
 

@@ -30,7 +30,7 @@ authors = ["cyBRRD Corporation <admin@cybrrd.com>"]
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/cybrrd/brrdfeeder"
-rust-version = "1.88"
+rust-version = "1.100"
 
 # Release profile — optimized for ARM64 edge nodes (Pi 4/5, CM4/CM5).
 # LTO on, single codegen unit, panic=abort for smaller binary + cleaner

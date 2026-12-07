@@ -634,10 +634,7 @@ pub async fn owner_recover(configured: &str, node: &str, hostname: &str) -> Resu
     const CLIENT: &str = "376855240068104243";
     let auth = client
         .post(format!("{ISSUER}/oauth/v2/device_authorization"))
-        .form(&[
-            ("client_id", CLIENT),
-            ("scope", "openid profile"),
-        ])
+        .form(&[("client_id", CLIENT), ("scope", "openid profile")])
         .send()
         .await
         .map_err(|_| "network_unavailable")?;

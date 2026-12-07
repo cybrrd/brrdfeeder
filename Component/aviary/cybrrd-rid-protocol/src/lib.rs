@@ -5,8 +5,8 @@
 // engine. Tests are exempt. Use ? / match / graceful logging instead.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
-pub mod models;
-pub mod router;
-mod nan;
 pub mod astm;
 pub mod ble;
+pub mod models;
+mod nan;
+pub mod router;

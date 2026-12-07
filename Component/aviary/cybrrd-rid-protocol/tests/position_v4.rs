@@ -21,7 +21,7 @@ fn pack(lat: i32, lon: i32, status: u8, operator: (i32, i32)) -> Vec<u8> {
 }
 
 fn wire(bytes: &[u8]) -> Value {
-    let data = parse_message_pack(bytes, [1,2,3,4,5,6], -40)
+    let data = parse_message_pack(bytes, [1, 2, 3, 4, 5, 6], -40)
         .expect("present entity must survive an unknown position");
     let value = serde_json::to_value(data).unwrap();
     let full = json!({"node":{"id":"d27e","version":"test","location":{"lat":1,"lon":2,"alt_m":10}},
@@ -73,7 +73,12 @@ fn missing_location_and_status_do_not_suppress_identity() {
 
 #[test]
 fn implausible_coordinates_remain_absent_and_distinguishable() {
-    let value = wire(&pack(900_000_001, 20_000_000, 2, (10_000_000, -1_800_000_001)));
+    let value = wire(&pack(
+        900_000_001,
+        20_000_000,
+        2,
+        (10_000_000, -1_800_000_001),
+    ));
     assert!(value.get("pos").is_none());
     assert!(value.get("operator_pos").is_none());
     assert_eq!(value["position_unknown_reason"], "out_of_range");

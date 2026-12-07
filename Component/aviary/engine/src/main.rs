@@ -12,18 +12,17 @@ mod capabilities;
 mod capture;
 mod capture_identity;
 mod clock_discipline; // #183 — GPS clock discipline (no-RTC time correctness)
-mod dedup;
 mod credential_renewal;
+mod dedup;
 mod forensic;
 mod heartbeat;
 mod hunter;
 mod identity;
 mod memory;
-mod outage_spool;
-mod telemetry_loss;
 mod nats_publisher; // #178 — single multiplexed, supervised NATS connection
 mod nl80211;
 mod node_config;
+mod outage_spool;
 mod release_currency;
 mod rfkill;
 mod rid_ble;
@@ -33,6 +32,7 @@ mod sensor; // Wave 7.2 — Sensor trait (Anastomotic Reticulum scaffold)
 mod sensor_gps; // Wave 7.2 — NmeaGps impl (first non-Wi-Fi producer)
 mod silver;
 mod status;
+mod telemetry_loss;
 mod tick_publisher; // Wave 6.5 — Green Protocol 1 Hz AirspaceState publisher
 mod upward;
 mod watchdog; // D40 — durable operational reports and independent algedonic Red
@@ -79,9 +79,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // if valid. The host updater refuses to pull/restart on a non-zero exit.
     let argv: Vec<String> = std::env::args().collect();
     if argv.get(1).map(String::as_str) == Some("renew-owner") {
-        let cfg = EngineConfig::load_with_fallback("/etc/brrdfeeder/config.yaml", "/etc/brrdfeeder/config.yaml")?;
-        let hostname = argv.get(2).ok_or("renew-owner requires the installed hostname")?;
-        credential_renewal::owner_recover(&cfg.backhaul.credentials_path, &cfg.node.id, hostname).await?;
+        let cfg = EngineConfig::load_with_fallback(
+            "/etc/brrdfeeder/config.yaml",
+            "/etc/brrdfeeder/config.yaml",
+        )?;
+        let hostname = argv
+            .get(2)
+            .ok_or("renew-owner requires the installed hostname")?;
+        credential_renewal::owner_recover(&cfg.backhaul.credentials_path, &cfg.node.id, hostname)
+            .await?;
         return Ok(());
     }
     if argv.get(1).map(String::as_str) == Some("verify-blue") {
@@ -128,7 +134,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         node.id, node.version, node.location.lat, node.location.lon
     );
     let capture_selector = capture_identity::Selector::parse(
-        cfg.capture.interface.as_deref(), cfg.capture.adapter_usb_id.as_deref(),
+        cfg.capture.interface.as_deref(),
+        cfg.capture.adapter_usb_id.as_deref(),
     )?;
     let interface = capture_selector.label();
     // C5 — device boundary: the engine administers ONLY the designated
@@ -138,10 +145,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // administration. Never the built-in Wi-Fi/BT, routes, DNS, or
     // firewall.
     if let capture_identity::Selector::Interface(_) = &capture_selector {
-      if let Err(e) = route_guard::ensure_capture_interface_is_not_default_route(&interface) {
-        eprintln!("[route-guard] FAILING CLOSED: {e}");
-        return Err(e.into());
-      }
+        if let Err(e) = route_guard::ensure_capture_interface_is_not_default_route(&interface) {
+            eprintln!("[route-guard] FAILING CLOSED: {e}");
+            return Err(e.into());
+        }
     }
     // Channel scheduler: resolve the schedule plan once (preset +
     // explicit overrides) and surface the effective schedule — this is
@@ -186,8 +193,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dedup_window_ms = cfg.tuning.edge_processing.deduplication_window_ms;
     let heartbeat_interval = cfg.tuning.heartbeat.interval_secs;
     let broker_urls = cfg.backhaul.broker_urls.clone();
-    if let Err(reason)=credential_renewal::prepare(&cfg.backhaul.credentials_path,&node.id) {
-        credential_renewal::unavailable();eprintln!("[renewal] unavailable: {reason}");
+    if let Err(reason) = credential_renewal::prepare(&cfg.backhaul.credentials_path, &node.id) {
+        credential_renewal::unavailable();
+        eprintln!("[renewal] unavailable: {reason}");
     }
     let credentials_path = credential_renewal::active_path(&cfg.backhaul.credentials_path);
 
@@ -221,7 +229,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(control),
         &cfg.backhaul.outage_spool,
     )?;
-    credential_renewal::listen_for_owner_rotation(nats.clone(),cfg.backhaul.credentials_path.clone(),node.id.clone())?;
+    credential_renewal::listen_for_owner_rotation(
+        nats.clone(),
+        cfg.backhaul.credentials_path.clone(),
+        node.id.clone(),
+    )?;
 
     // Wave 7.1 Inc 8 — shared capture-liveness state. main.rs resolves
     // the initial ifindex once; from here on the capture loop and the
@@ -230,28 +242,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // is non-fatal — seed 0 and let the capture loop's outer iteration
     // re-resolve once the interface appears.
     let initial_ifindex = match &capture_selector {
-      capture_identity::Selector::Usb(_) => 0,
-      capture_identity::Selector::Interface(_) => match watchdog::iface_to_ifindex(&interface) {
-        Ok(idx) => {
-            println!(
-                "[+] Capture interface {} resolved to ifindex {} (initial)",
-                interface, idx
-            );
-            idx
-        }
-        Err(e) => {
-            eprintln!(
-                "[!] Could not resolve initial ifindex for {}: {} — \
+        capture_identity::Selector::Usb(_) => 0,
+        capture_identity::Selector::Interface(_) => match watchdog::iface_to_ifindex(&interface) {
+            Ok(idx) => {
+                println!(
+                    "[+] Capture interface {} resolved to ifindex {} (initial)",
+                    interface, idx
+                );
+                idx
+            }
+            Err(e) => {
+                eprintln!(
+                    "[!] Could not resolve initial ifindex for {}: {} — \
                  seeding 0; capture loop will re-resolve",
-                interface, e
-            );
-            0
-        }
-      },
+                    interface, e
+                );
+                0
+            }
+        },
     };
     let liveness = match capture_selector {
         capture_identity::Selector::Interface(_) => watchdog::CaptureLiveness::new(initial_ifindex),
-        capture_identity::Selector::Usb(wanted) => watchdog::CaptureLiveness::with_identity(capture_identity::Identity::new(wanted)),
+        capture_identity::Selector::Usb(wanted) => {
+            watchdog::CaptureLiveness::with_identity(capture_identity::Identity::new(wanted))
+        }
     };
 
     // Audit emitter: 1 Hz drain of drop counters → audit subject. Publishes via
@@ -262,7 +276,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let audit_nats = nats.clone();
     tokio::spawn(async move {
         let publisher = move |subject: String, bytes: Vec<u8>| {
-            let nats=audit_nats.clone();
+            let nats = audit_nats.clone();
             async move { nats.publish_retained(subject, bytes).await }
         };
         audit::run_audit_emitter(audit_counters, audit_node_id, publisher).await;
@@ -316,8 +330,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sa_nats = nats.clone();
     tokio::spawn(async move {
         let publisher = move |subject: String, bytes: Vec<u8>| {
-            let nats=sa_nats.clone();
-            async move { let _=nats.publish(subject, bytes).await; }
+            let nats = sa_nats.clone();
+            async move {
+                let _ = nats.publish(subject, bytes).await;
+            }
         };
         audit::run_substrate_audit_emitter(substrate_audit_rx, publisher).await;
     });
@@ -424,7 +440,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // cold-booted feeder stamps frames with a stale clock that the Bohr Spool
     // drops as a causality violation.
     let time_trust = Arc::new(clock_discipline::TimeTrust::new());
-    credential_renewal::start(cfg.backhaul.credentials_path.clone(),node.id.clone(),Arc::clone(&time_trust),nats.clone());
+    credential_renewal::start(
+        cfg.backhaul.credentials_path.clone(),
+        node.id.clone(),
+        Arc::clone(&time_trust),
+        nats.clone(),
+    );
 
     // Latest-fix shared state + GPS keeper. Spawned BEFORE the startup gate so
     // fixes — and the clock discipline they carry — flow during the grace
@@ -527,8 +548,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // connection — the whole point of the multiplex. No bare client that can
         // silently wedge while telemetry pumps fine.
         let publisher = move |subject: String, bytes: Vec<u8>| {
-            let nats=hb_nats.clone();
-            async move { let _=nats.publish(subject, bytes).await; }
+            let nats = hb_nats.clone();
+            async move {
+                let _ = nats.publish(subject, bytes).await;
+            }
         };
         heartbeat::run_heartbeat_emitter(
             hb_node_id,
@@ -567,7 +590,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let grace_secs = cfg.sensors.gps.startup_grace_secs;
         let grace = std::time::Duration::from_secs(grace_secs.max(60));
         let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+        let mut interrupt =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
         println!(
             "[gps] sensors.gps.required=true — waiting steadily for first 3D fix \
              AND GPS-disciplined system time (#183) before operational publishing",
@@ -583,7 +607,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             upward_cancel.cancel();
             heartbeat_task.abort();
             if let Some(source) = status_cleanup {
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), source.shutdown()).await;
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), source.shutdown())
+                    .await;
             }
             return Ok(());
         }
@@ -813,14 +838,27 @@ mod gps_startup_tests {
         let timed = Arc::new(AtomicBool::new(false));
         let (h, t) = (healthy.clone(), timed.clone());
         let task = tokio::spawn(async move {
-            wait_for_gps(|| (h.load(Ordering::Relaxed), t.load(Ordering::Relaxed)), Duration::from_millis(10)).await;
+            wait_for_gps(
+                || (h.load(Ordering::Relaxed), t.load(Ordering::Relaxed)),
+                Duration::from_millis(10),
+            )
+            .await;
         });
         tokio::time::sleep(Duration::from_millis(550)).await;
-        assert!(!task.is_finished(), "missing GPS must not terminate after grace");
+        assert!(
+            !task.is_finished(),
+            "missing GPS must not terminate after grace"
+        );
         healthy.store(true, Ordering::Relaxed);
         tokio::time::sleep(Duration::from_millis(550)).await;
-        assert!(!task.is_finished(), "GPS position must not bypass time trust");
+        assert!(
+            !task.is_finished(),
+            "GPS position must not bypass time trust"
+        );
         timed.store(true, Ordering::Relaxed);
-        tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

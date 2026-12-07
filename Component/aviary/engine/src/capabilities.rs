@@ -45,7 +45,10 @@ impl std::fmt::Display for CapabilityCheckFailure {
             writeln!(f, "  • missing: {:?}", cap)?;
         }
         writeln!(f)?;
-        writeln!(f, "Fix: grant capabilities to the engine binary via filesystem caps:")?;
+        writeln!(
+            f,
+            "Fix: grant capabilities to the engine binary via filesystem caps:"
+        )?;
         writeln!(
             f,
             "    sudo setcap cap_net_admin,cap_net_raw=ep <path-to-engine-binary>"

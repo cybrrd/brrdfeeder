@@ -74,8 +74,13 @@ impl DropCounters {
         }
     }
 
-    pub fn resumed(&self,boundary:crate::telemetry_loss::Boundary) {
-        if let Err(e)=self.loss.lock().unwrap_or_else(|e|e.into_inner()).resumed(boundary) {
+    pub fn resumed(&self, boundary: crate::telemetry_loss::Boundary) {
+        if let Err(e) = self
+            .loss
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .resumed(boundary)
+        {
             eprintln!("[telemetry] recovery checkpoint failed: {e}; impairment retained");
         }
     }
@@ -105,37 +110,73 @@ fn now_unix_ms() -> u64 {
 
 /// A rejected audit keeps its original window and count. Concurrent drops
 /// remain in the counter; only a durably accepted audit subtracts its snapshot.
-struct AuditWindow { start: u64, pending: Option<DropAuditEvent> }
+struct AuditWindow {
+    start: u64,
+    pending: Option<DropAuditEvent>,
+}
 impl AuditWindow {
-    async fn emit<P,Fut>(&mut self,counter:&AtomicU64,node:&str,reason:DropReason,now:u64,publish:&mut P)
-    where P:FnMut(String,Vec<u8>)->Fut, Fut:std::future::Future<Output=bool> {
+    async fn emit<P, Fut>(
+        &mut self,
+        counter: &AtomicU64,
+        node: &str,
+        reason: DropReason,
+        now: u64,
+        publish: &mut P,
+    ) where
+        P: FnMut(String, Vec<u8>) -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
         if self.pending.is_none() {
-            let count=counter.load(Ordering::Relaxed);
-            if count==0 {self.start=now;return;}
-            self.pending=Some(DropAuditEvent{node_id:node.into(),window_start_utc:self.start,
-                window_end_utc:now,dropped_count:count,reason});
+            let count = counter.load(Ordering::Relaxed);
+            if count == 0 {
+                self.start = now;
+                return;
+            }
+            self.pending = Some(DropAuditEvent {
+                node_id: node.into(),
+                window_start_utc: self.start,
+                window_end_utc: now,
+                dropped_count: count,
+                reason,
+            });
         }
-        let Some(event)=self.pending.as_ref() else {return;};
-        if let Ok(bytes)=serde_json::to_vec(event) {
-            if publish(format!("cybrrd.system.audit.frame.dropped.{node}"),bytes).await {
-                counter.fetch_sub(event.dropped_count,Ordering::Relaxed);
-                self.start=event.window_end_utc; self.pending=None;
+        let Some(event) = self.pending.as_ref() else {
+            return;
+        };
+        if let Ok(bytes) = serde_json::to_vec(event) {
+            if publish(format!("cybrrd.system.audit.frame.dropped.{node}"), bytes).await {
+                counter.fetch_sub(event.dropped_count, Ordering::Relaxed);
+                self.start = event.window_end_utc;
+                self.pending = None;
             }
         }
     }
 }
-pub async fn run_audit_emitter<P,Fut>(counters:DropCounters,node_id:String,mut publish:P)
-where P:FnMut(String,Vec<u8>)->Fut+Send, Fut:std::future::Future<Output=bool>+Send {
-    let start=now_unix_ms();
-    let mut windows:[AuditWindow;4]=std::array::from_fn(|_|AuditWindow{start,pending:None});
+pub async fn run_audit_emitter<P, Fut>(counters: DropCounters, node_id: String, mut publish: P)
+where
+    P: FnMut(String, Vec<u8>) -> Fut + Send,
+    Fut: std::future::Future<Output = bool> + Send,
+{
+    let start = now_unix_ms();
+    let mut windows: [AuditWindow; 4] = std::array::from_fn(|_| AuditWindow {
+        start,
+        pending: None,
+    });
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        for (window,(counter,reason)) in windows.iter_mut().zip([
-            (&counters.buffer_full,DropReason::BufferFull),
-            (&counters.publish_failed,DropReason::PublishFailed),
-            (&counters.dedup_overflow,DropReason::DedupOverflow),
-            (&counters.rid_ble_unassociated_dropped,DropReason::RidBleUnassociatedDropped),
-        ]) {window.emit(counter,&node_id,reason,now_unix_ms(),&mut publish).await;}
+        for (window, (counter, reason)) in windows.iter_mut().zip([
+            (&counters.buffer_full, DropReason::BufferFull),
+            (&counters.publish_failed, DropReason::PublishFailed),
+            (&counters.dedup_overflow, DropReason::DedupOverflow),
+            (
+                &counters.rid_ble_unassociated_dropped,
+                DropReason::RidBleUnassociatedDropped,
+            ),
+        ]) {
+            window
+                .emit(counter, &node_id, reason, now_unix_ms(), &mut publish)
+                .await;
+        }
     }
 }
 
@@ -322,8 +363,9 @@ impl SubstrateAuditEvent {
         elapsed_ms: u64,
         dmesg_cause: Option<String>,
     ) -> Self {
-        let mut diag =
-            String::from("capture did not resume within recovery timeout — operator intervention required");
+        let mut diag = String::from(
+            "capture did not resume within recovery timeout — operator intervention required",
+        );
         if let Some(cause) = dmesg_cause {
             diag.push_str("; dmesg: ");
             diag.push_str(&cause);
@@ -373,20 +415,63 @@ mod tests {
 
     #[tokio::test]
     async fn rejected_audit_keeps_window_and_concurrent_counts() {
-        let count=AtomicU64::new(7);
-        let mut window=AuditWindow{start:100,pending:None};
-        let mut refused=Vec::new();
-        window.emit(&count,"test",DropReason::BufferFull,200,&mut |_,bytes|{refused.push(bytes);async{false}}).await;
-        assert_eq!(count.load(Ordering::Relaxed),7);
-        count.fetch_add(3,Ordering::Relaxed);
-        let mut accepted=Vec::new();
-        window.emit(&count,"test",DropReason::BufferFull,300,&mut |_,bytes|{accepted.push(bytes);async{true}}).await;
-        assert_eq!(accepted,refused,"retry changed the original window");
-        assert_eq!(count.load(Ordering::Relaxed),3);
-        window.emit(&count,"test",DropReason::BufferFull,400,&mut |_,bytes|{accepted.push(bytes);async{true}}).await;
-        let next:DropAuditEvent=serde_json::from_slice(&accepted[1]).unwrap();
-        assert_eq!((next.window_start_utc,next.window_end_utc,next.dropped_count),(200,400,3));
-        assert_eq!(count.load(Ordering::Relaxed),0);
+        let count = AtomicU64::new(7);
+        let mut window = AuditWindow {
+            start: 100,
+            pending: None,
+        };
+        let mut refused = Vec::new();
+        window
+            .emit(
+                &count,
+                "test",
+                DropReason::BufferFull,
+                200,
+                &mut |_, bytes| {
+                    refused.push(bytes);
+                    async { false }
+                },
+            )
+            .await;
+        assert_eq!(count.load(Ordering::Relaxed), 7);
+        count.fetch_add(3, Ordering::Relaxed);
+        let mut accepted = Vec::new();
+        window
+            .emit(
+                &count,
+                "test",
+                DropReason::BufferFull,
+                300,
+                &mut |_, bytes| {
+                    accepted.push(bytes);
+                    async { true }
+                },
+            )
+            .await;
+        assert_eq!(accepted, refused, "retry changed the original window");
+        assert_eq!(count.load(Ordering::Relaxed), 3);
+        window
+            .emit(
+                &count,
+                "test",
+                DropReason::BufferFull,
+                400,
+                &mut |_, bytes| {
+                    accepted.push(bytes);
+                    async { true }
+                },
+            )
+            .await;
+        let next: DropAuditEvent = serde_json::from_slice(&accepted[1]).unwrap();
+        assert_eq!(
+            (
+                next.window_start_utc,
+                next.window_end_utc,
+                next.dropped_count
+            ),
+            (200, 400, 3)
+        );
+        assert_eq!(count.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -394,13 +479,17 @@ mod tests {
         let c = DropCounters::new();
         c.buffer_full.fetch_add(7, Ordering::Relaxed);
         c.publish_failed.fetch_add(3, Ordering::Relaxed);
-        c.rid_ble_unassociated_dropped.fetch_add(2, Ordering::Relaxed);
+        c.rid_ble_unassociated_dropped
+            .fetch_add(2, Ordering::Relaxed);
         let (b, p, d, ble) = c.drain();
         assert_eq!(b, 7);
         assert_eq!(p, 3);
         assert_eq!(d, 0);
         assert_eq!(ble, 2);
-        assert_eq!(serde_json::to_string(&DropReason::RidBleUnassociatedDropped).unwrap(), "\"rid_ble_unassociated_dropped\"");
+        assert_eq!(
+            serde_json::to_string(&DropReason::RidBleUnassociatedDropped).unwrap(),
+            "\"rid_ble_unassociated_dropped\""
+        );
         // Second drain yields zeros.
         assert_eq!(c.drain(), (0, 0, 0, 0));
     }
@@ -468,8 +557,16 @@ mod tests {
             "netlink socket connect: permission denied".to_string(),
         );
         let json = serde_json::to_string(&event).unwrap();
-        assert!(!json.contains("\"channel\""), "survey_failure should omit channel: {}", json);
-        assert!(!json.contains("\"success\""), "survey_failure should omit success: {}", json);
+        assert!(
+            !json.contains("\"channel\""),
+            "survey_failure should omit channel: {}",
+            json
+        );
+        assert!(
+            !json.contains("\"success\""),
+            "survey_failure should omit success: {}",
+            json
+        );
         assert!(json.contains("\"event_type\":\"survey_failure\""));
         assert!(json.contains("permission denied"));
         assert!(json.contains("\"lineage\":\"kittler-substrate-defense-v1\""));
@@ -494,8 +591,16 @@ mod tests {
         assert!(json.contains("monitor_mode_lost=true"));
         assert!(json.contains("EPROTO"));
         // capture_stall is a detection, not a recovery outcome.
-        assert!(!json.contains("\"success\""), "capture_stall should omit success: {}", json);
-        assert!(!json.contains("\"channel\""), "capture_stall is not channel-scoped: {}", json);
+        assert!(
+            !json.contains("\"success\""),
+            "capture_stall should omit success: {}",
+            json
+        );
+        assert!(
+            !json.contains("\"channel\""),
+            "capture_stall is not channel-scoped: {}",
+            json
+        );
     }
 
     #[test]
@@ -503,26 +608,20 @@ mod tests {
         // Substrate-honest: on a hardened kernel the engine can't read
         // dmesg (no cap_syslog). The event still carries the
         // substantive forensics; the dmesg clause is just absent.
-        let event = SubstrateAuditEvent::capture_stall(
-            "test".to_string(),
-            15_000,
-            false,
-            true,
-            None,
-        );
+        let event =
+            SubstrateAuditEvent::capture_stall("test".to_string(), 15_000, false, true, None);
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains("monitor_mode_lost=true"));
-        assert!(!json.contains("dmesg:"), "no dmesg clause when cause is None: {}", json);
+        assert!(
+            !json.contains("dmesg:"),
+            "no dmesg clause when cause is None: {}",
+            json
+        );
     }
 
     #[test]
     fn capture_recovered_marks_success_with_latency() {
-        let event = SubstrateAuditEvent::capture_recovered(
-            "test".to_string(),
-            1_240,
-            true,
-            true,
-        );
+        let event = SubstrateAuditEvent::capture_recovered("test".to_string(), 1_240, true, true);
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains("\"event_type\":\"capture_recovered\""));
         assert!(json.contains("\"success\":true"));
@@ -552,13 +651,7 @@ mod tests {
         // cybrrd.audit.substrate.<event_type>.<node_id> — this is
         // the wire-format contract globe-backend's audit indexer
         // will key off of.
-        let event = SubstrateAuditEvent::tier_a_recovery(
-            "bf-001".to_string(),
-            6,
-            true,
-            None,
-            5,
-        );
+        let event = SubstrateAuditEvent::tier_a_recovery("bf-001".to_string(), 6, true, None, 5);
         let subject = format!(
             "cybrrd.audit.substrate.{}.{}",
             event.event_type, event.node_id

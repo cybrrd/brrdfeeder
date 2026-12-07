@@ -92,7 +92,10 @@ impl CaptureLiveness {
         Self::new_binding(initial_ifindex, None)
     }
 
-    fn new_binding(initial_ifindex: u32, identity: Option<Arc<crate::capture_identity::Identity>>) -> Arc<Self> {
+    fn new_binding(
+        initial_ifindex: u32,
+        identity: Option<Arc<crate::capture_identity::Identity>>,
+    ) -> Arc<Self> {
         Arc::new(CaptureLiveness {
             identity,
             frames: Arc::new(crate::status::FrameActivity::default()),
@@ -119,7 +122,9 @@ impl CaptureLiveness {
     pub fn invalidate_identity(&self, reason: String, radio: &RadioState) {
         self.current_ifindex.store(0, Ordering::Relaxed);
         self.restart_requested.store(true, Ordering::Relaxed);
-        if let Some(identity) = &self.identity { identity.wait(reason); }
+        if let Some(identity) = &self.identity {
+            identity.wait(reason);
+        }
         radio.set(RadioStatus::Error);
     }
 
@@ -127,7 +132,8 @@ impl CaptureLiveness {
     /// an old ifindex or a handle already scheduled for replacement.
     pub fn mark_packet(&self, ifindex: u32, radio: &RadioState) {
         if self.restart_requested.load(Ordering::Relaxed)
-            || ifindex != self.current_ifindex.load(Ordering::Relaxed) {
+            || ifindex != self.current_ifindex.load(Ordering::Relaxed)
+        {
             return;
         }
         self.last_packet_unix_ms
@@ -140,7 +146,8 @@ impl CaptureLiveness {
     /// allows the watchdog to detect an open-but-dark interface at startup.
     pub fn mark_capture_open(&self, radio: &RadioState) {
         self.last_packet_unix_ms.store(0, Ordering::Relaxed);
-        self.capture_opened_unix_ms.store(now_unix_ms(), Ordering::Relaxed);
+        self.capture_opened_unix_ms
+            .store(now_unix_ms(), Ordering::Relaxed);
         radio.set(RadioStatus::Recovering);
     }
 }
@@ -184,7 +191,9 @@ pub async fn run_watchdog(
     loop {
         ticker.tick().await;
 
-        let last = liveness.last_packet_unix_ms.load(Ordering::Relaxed)
+        let last = liveness
+            .last_packet_unix_ms
+            .load(Ordering::Relaxed)
             .max(liveness.capture_opened_unix_ms.load(Ordering::Relaxed));
         // No successful open yet. Opening starts the stall deadline but does
         // not fake a packet timestamp or mark a dark radio Up.
@@ -211,7 +220,9 @@ pub async fn run_watchdog(
         // The capture supervisor resolves ambiguity even before a first open.
         let iface = if let Some(identity) = &liveness.identity {
             let selected = identity.snapshot();
-            let Some(adapter) = selected.adapter.as_ref() else { continue; };
+            let Some(adapter) = selected.adapter.as_ref() else {
+                continue;
+            };
             if let Err(e) = identity.authorize_index(adapter.ifindex) {
                 liveness.current_ifindex.store(0, Ordering::Relaxed);
                 liveness.restart_requested.store(true, Ordering::Relaxed);
@@ -220,22 +231,24 @@ pub async fn run_watchdog(
                 continue;
             }
             adapter.interface.clone()
-        } else { iface.clone() };
+        } else {
+            iface.clone()
+        };
 
         // ── 1. Re-resolve ifindex ──
         let old_ifindex = liveness.current_ifindex.load(Ordering::Relaxed);
         let ifindex_changed = match if liveness.identity.is_some() {
             Ok(old_ifindex)
-        } else { iface_to_ifindex(&iface) } {
+        } else {
+            iface_to_ifindex(&iface)
+        } {
             Ok(new_idx) => {
                 if new_idx != old_ifindex {
                     eprintln!(
                         "[watchdog] ifindex changed: {} → {} (interface re-enumerated)",
                         old_ifindex, new_idx
                     );
-                    liveness
-                        .current_ifindex
-                        .store(new_idx, Ordering::Relaxed);
+                    liveness.current_ifindex.store(new_idx, Ordering::Relaxed);
                     true
                 } else {
                     false
@@ -257,7 +270,8 @@ pub async fn run_watchdog(
         // spawn_blocking so they don't stall the async runtime (same
         // discipline the Hunter uses for set_channel).
         let was_monitor =
-            match tokio::task::spawn_blocking(move || nl80211::interface_is_monitor(ifindex)).await {
+            match tokio::task::spawn_blocking(move || nl80211::interface_is_monitor(ifindex)).await
+            {
                 Ok(Ok(m)) => m,
                 Ok(Err(e)) => {
                     eprintln!("[watchdog] interface_is_monitor probe failed: {}", e);
@@ -278,10 +292,14 @@ pub async fn run_watchdog(
             match tokio::task::spawn_blocking(move || {
                 authorization.authorize_index(ifindex)?;
                 nl80211::establish_monitor_mode(ifindex)
-            }).await
+            })
+            .await
             {
                 Ok(Ok(())) => {
-                    eprintln!("[watchdog] monitor mode re-established on ifindex {}", ifindex)
+                    eprintln!(
+                        "[watchdog] monitor mode re-established on ifindex {}",
+                        ifindex
+                    )
                 }
                 Ok(Err(e)) => eprintln!("[watchdog] establish_monitor_mode failed: {}", e),
                 Err(join_err) => {
@@ -426,7 +444,10 @@ mod tests {
         let before = now_unix_ms();
         l.mark_packet(5, &RadioState::new());
         let stamped = l.last_packet_unix_ms.load(Ordering::Relaxed);
-        assert!(stamped >= before, "mark_packet must store a current timestamp");
+        assert!(
+            stamped >= before,
+            "mark_packet must store a current timestamp"
+        );
     }
 
     #[test]
@@ -460,7 +481,11 @@ mod tests {
         // we only assert it parses to *something* — the substrate
         // truth is "the sysfs read + parse path works."
         let result = iface_to_ifindex("lo");
-        assert!(result.is_ok(), "loopback ifindex must resolve: {:?}", result);
+        assert!(
+            result.is_ok(),
+            "loopback ifindex must resolve: {:?}",
+            result
+        );
         assert!(result.unwrap() >= 1);
     }
 

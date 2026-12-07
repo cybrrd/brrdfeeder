@@ -509,7 +509,10 @@ impl EngineConfig {
     pub fn load(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let content = std::fs::read_to_string(path)?;
         let mut cfg: EngineConfig = serde_saphyr::from_str(&content)?;
-        crate::capture_identity::Selector::parse(cfg.capture.interface.as_deref(), cfg.capture.adapter_usb_id.as_deref())?;
+        crate::capture_identity::Selector::parse(
+            cfg.capture.interface.as_deref(),
+            cfg.capture.adapter_usb_id.as_deref(),
+        )?;
         let heartbeat_secs = cfg.tuning.heartbeat.interval_secs.max(1);
         if cfg.node.status_file.is_some() && cfg.node.status_interval_secs < heartbeat_secs {
             eprintln!("[config] node.status_interval_secs={} is below heartbeat interval {}; using {} seconds", cfg.node.status_interval_secs, heartbeat_secs, heartbeat_secs);
@@ -740,7 +743,8 @@ mod tests {
             std::path::Path::new("/var/lib/brrdfeeder/status.json")
         );
         let node: NodeYaml =
-            serde_saphyr::from_str(&format!("{base}status_file: /tmp/custom-status.json\n")).unwrap();
+            serde_saphyr::from_str(&format!("{base}status_file: /tmp/custom-status.json\n"))
+                .unwrap();
         assert_eq!(
             node.status_file.unwrap(),
             std::path::Path::new("/tmp/custom-status.json")
@@ -871,7 +875,8 @@ mod tests {
             assert!(serde_saphyr::from_str::<RidBleYaml>(yaml).is_err());
         }
         let cfg: RidBleYaml =
-            serde_saphyr::from_str("enabled: true\nadapter: {bd_addr: '00:E0:4C:31:5E:C6'}").unwrap();
+            serde_saphyr::from_str("enabled: true\nadapter: {bd_addr: '00:E0:4C:31:5E:C6'}")
+                .unwrap();
         assert!(cfg.validate().is_ok());
     }
 
@@ -949,8 +954,8 @@ backhaul: { broker_urls: ["tls://example.invalid:4222"], credentials_path: "/tmp
     #[test]
     fn shipped_reference_config_parses() {
         let raw = include_str!("../../config.yaml");
-        let cfg: EngineConfig =
-            serde_saphyr::from_str(raw).expect("reference config.yaml must match the engine schema");
+        let cfg: EngineConfig = serde_saphyr::from_str(raw)
+            .expect("reference config.yaml must match the engine schema");
         assert!(
             cfg.sensors.gps.required,
             "reference config must not silently opt out of the GPS trust tier (REQ-BRRD-002)"
@@ -1138,7 +1143,9 @@ mod yaml_migration_tests {
             );
             assert_eq!(
                 load_text(&valid.replace("id: brrdfeeder-fixture-001", &format!("id: {word}")))
-                    .unwrap().node.id,
+                    .unwrap()
+                    .node
+                    .id,
                 word
             );
             assert_eq!(
@@ -1173,7 +1180,9 @@ mod yaml_migration_tests {
         for scalar in ["011", "1_000"] {
             assert_eq!(
                 load_text(&valid.replace("id: brrdfeeder-fixture-001", &format!("id: {scalar}")))
-                    .unwrap().node.id,
+                    .unwrap()
+                    .node
+                    .id,
                 scalar
             );
             assert_eq!(
@@ -1199,10 +1208,11 @@ mod yaml_migration_tests {
         assert!(
             load_text(&merged.replace("status_interval_secs: 17", "unknown_node_key: 17")).is_err()
         );
-        assert!(
-            load_text(&merged.replace("status_interval_secs: 17", "status_interval_secs: wrong-type"))
-                .is_err()
-        );
+        assert!(load_text(&merged.replace(
+            "status_interval_secs: 17",
+            "status_interval_secs: wrong-type"
+        ))
+        .is_err());
     }
 
     #[test]

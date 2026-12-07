@@ -49,16 +49,23 @@ use nl80211_ng::{NL_80211_GENL_NAME, NL_80211_GENL_VERSION};
 pub fn monitor_capable_phys() -> Result<std::collections::BTreeSet<u32>, String> {
     let (sock, _) = NlRouter::connect(NlFamily::Generic, None, Groups::empty())
         .map_err(|e| format!("nl80211 socket connect: {e}"))?;
-    let family = sock.resolve_genl_family(NL_80211_GENL_NAME)
+    let family = sock
+        .resolve_genl_family(NL_80211_GENL_NAME)
         .map_err(|e| format!("resolve nl80211 family: {e}"))?;
-    let responses = sock.send::<_, _, u16, Genlmsghdr<u8, u16>>(
-        family, NlmF::DUMP, NlPayload::Payload(wiphy_request()?),
-    ).map_err(|e| format!("GET_WIPHY send: {e}"))?;
+    let responses = sock
+        .send::<_, _, u16, Genlmsghdr<u8, u16>>(
+            family,
+            NlmF::DUMP,
+            NlPayload::Payload(wiphy_request()?),
+        )
+        .map_err(|e| format!("GET_WIPHY send: {e}"))?;
     let mut capable = std::collections::BTreeSet::new();
     for response in responses {
         let response = response.map_err(|e| format!("GET_WIPHY receive: {e}"))?;
         if let NlPayload::Payload(payload) = response.nl_payload() {
-            if let Some((phy, true)) = monitor_support(payload)? { capable.insert(phy); }
+            if let Some((phy, true)) = monitor_support(payload)? {
+                capable.insert(phy);
+            }
         }
     }
     Ok(capable)
@@ -66,25 +73,45 @@ pub fn monitor_capable_phys() -> Result<std::collections::BTreeSet<u32>, String>
 
 fn wiphy_request() -> Result<Genlmsghdr<u8, u16>, String> {
     let attr_type = AttrTypeBuilder::default()
-        .nla_type(u16::from(Nl80211Attr::AttrSplitWiphyDump)).build().map_err(|e| e.to_string())?;
-    let attr = NlattrBuilder::default().nla_type(attr_type)
-        .nla_payload(neli::types::Buffer::new()).build().map_err(|e| e.to_string())?;
-    GenlmsghdrBuilder::default().cmd(u8::from(Nl80211Cmd::CmdGetWiphy))
+        .nla_type(u16::from(Nl80211Attr::AttrSplitWiphyDump))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let attr = NlattrBuilder::default()
+        .nla_type(attr_type)
+        .nla_payload(neli::types::Buffer::new())
+        .build()
+        .map_err(|e| e.to_string())?;
+    GenlmsghdrBuilder::default()
+        .cmd(u8::from(Nl80211Cmd::CmdGetWiphy))
         .version(NL_80211_GENL_VERSION)
         .attrs(std::iter::once(attr).collect::<GenlBuffer<_, _>>())
-        .build().map_err(|e| e.to_string())
+        .build()
+        .map_err(|e| e.to_string())
 }
 
 fn monitor_support(payload: &Genlmsghdr<u8, u16>) -> Result<Option<(u32, bool)>, String> {
-    if *payload.cmd() != u8::from(Nl80211Cmd::CmdNewWiphy) { return Ok(None); }
+    if *payload.cmd() != u8::from(Nl80211Cmd::CmdNewWiphy) {
+        return Ok(None);
+    }
     let attrs = payload.attrs().get_attr_handle();
-    let Some(iftypes) = attrs.get_attribute(u16::from(Nl80211Attr::AttrSupportedIftypes)) else { return Ok(None); };
-    let phy = attrs.get_attribute(u16::from(Nl80211Attr::AttrWiphy))
+    let Some(iftypes) = attrs.get_attribute(u16::from(Nl80211Attr::AttrSupportedIftypes)) else {
+        return Ok(None);
+    };
+    let phy = attrs
+        .get_attribute(u16::from(Nl80211Attr::AttrWiphy))
         .ok_or("GET_WIPHY capability response has no phy")?
-        .get_payload_as::<u32>().map_err(|e| e.to_string())?;
-    let nested = iftypes.get_attr_handle::<u16>().map_err(|e| e.to_string())?;
-    Ok(Some((phy, nested.get_attrs().iter().any(|a|
-        *a.nla_type().nla_type() == u16::from(Nl80211Iftype::IftypeMonitor)))))
+        .get_payload_as::<u32>()
+        .map_err(|e| e.to_string())?;
+    let nested = iftypes
+        .get_attr_handle::<u16>()
+        .map_err(|e| e.to_string())?;
+    Ok(Some((
+        phy,
+        nested
+            .get_attrs()
+            .iter()
+            .any(|a| *a.nla_type().nla_type() == u16::from(Nl80211Iftype::IftypeMonitor)),
+    )))
 }
 
 /// Convert a Wi-Fi channel number to its center frequency in MHz.
@@ -139,8 +166,8 @@ pub fn freq_mhz_to_channel(freq_mhz: u32) -> Option<u32> {
 /// is the Hunter task's responsibility, not this primitive's.
 pub fn set_channel(ifindex: u32, channel: u32) -> Result<(), String> {
     let freq_mhz = channel_to_freq_mhz(channel)?;
-    let mut sock = NtSocket::connect()
-        .map_err(|e| format!("nl80211 socket connect failed: {}", e))?;
+    let mut sock =
+        NtSocket::connect().map_err(|e| format!("nl80211 socket connect failed: {}", e))?;
     sock.set_frequency(
         ifindex,
         freq_mhz,
@@ -297,8 +324,7 @@ fn parse_survey(payload: &Genlmsghdr<u8, u16>) -> Option<SurveyEntry> {
 /// if it exists but is in any other mode, Err if the interface
 /// can't be found or the netlink query fails.
 pub fn interface_is_monitor(ifindex: u32) -> Result<bool, String> {
-    let mut sock = NtSocket::connect()
-        .map_err(|e| format!("nl80211 socket connect: {}", e))?;
+    let mut sock = NtSocket::connect().map_err(|e| format!("nl80211 socket connect: {}", e))?;
     let interfaces = sock
         .cmd_get_interfaces()
         .map_err(|e| format!("CMD_GET_INTERFACE: {}", e))?;
@@ -398,9 +424,7 @@ pub fn establish_monitor_mode(ifindex: u32) -> Result<(), String> {
         // real gate. But a hard Err is still worth recording.
         match NtSocket::connect() {
             Ok(mut nt) => {
-                if let Err(e) =
-                    nt.set_type_vec(ifindex, Nl80211Iftype::IftypeMonitor, false)
-                {
+                if let Err(e) = nt.set_type_vec(ifindex, Nl80211Iftype::IftypeMonitor, false) {
                     last_err = format!("set_type monitor(ifindex={}): {}", ifindex, e);
                     // Do not `continue` — still bring the link back up
                     // below so we never leave it stranded down.
@@ -477,23 +501,47 @@ mod tests {
     fn wifi_wiphy_request_is_read_only_split_dump_and_monitor_is_explicit() {
         let mut wire = Cursor::new(Vec::new());
         wiphy_request().unwrap().to_bytes(&mut wire).unwrap();
-        let mut expected = vec![1,1,0,0]; expected.extend(wire_attr(174,&[]));
-        assert_eq!(wire.into_inner(),expected);
-        let attrs = [wire_attr(1,&7_u32.to_ne_bytes()),wire_attr(32|0x8000,&wire_attr(6,&[]))].concat();
-        assert_eq!(monitor_support(&wire_survey(3,&attrs)).unwrap(),Some((7,true)));
-        let attrs = [wire_attr(1,&7_u32.to_ne_bytes()),wire_attr(32|0x8000,&wire_attr(2,&[]))].concat();
-        assert_eq!(monitor_support(&wire_survey(3,&attrs)).unwrap(),Some((7,false)));
-        assert_eq!(monitor_support(&wire_survey(1,&attrs)).unwrap(),None);
-        assert_eq!(monitor_support(&wire_survey(3,&[])).unwrap(),None);
-        assert!(monitor_support(&wire_survey(3,&wire_attr(32|0x8000,&wire_attr(6,&[])))).is_err());
-        let bad = [wire_attr(1,&7_u32.to_ne_bytes()),wire_attr(32|0x8000,&[8,0,6])].concat();
-        assert!(monitor_support(&wire_survey(3,&bad)).is_err());
+        let mut expected = vec![1, 1, 0, 0];
+        expected.extend(wire_attr(174, &[]));
+        assert_eq!(wire.into_inner(), expected);
+        let attrs = [
+            wire_attr(1, &7_u32.to_ne_bytes()),
+            wire_attr(32 | 0x8000, &wire_attr(6, &[])),
+        ]
+        .concat();
+        assert_eq!(
+            monitor_support(&wire_survey(3, &attrs)).unwrap(),
+            Some((7, true))
+        );
+        let attrs = [
+            wire_attr(1, &7_u32.to_ne_bytes()),
+            wire_attr(32 | 0x8000, &wire_attr(2, &[])),
+        ]
+        .concat();
+        assert_eq!(
+            monitor_support(&wire_survey(3, &attrs)).unwrap(),
+            Some((7, false))
+        );
+        assert_eq!(monitor_support(&wire_survey(1, &attrs)).unwrap(), None);
+        assert_eq!(monitor_support(&wire_survey(3, &[])).unwrap(), None);
+        assert!(
+            monitor_support(&wire_survey(3, &wire_attr(32 | 0x8000, &wire_attr(6, &[])))).is_err()
+        );
+        let bad = [
+            wire_attr(1, &7_u32.to_ne_bytes()),
+            wire_attr(32 | 0x8000, &[8, 0, 6]),
+        ]
+        .concat();
+        assert!(monitor_support(&wire_survey(3, &bad)).is_err());
     }
 
     #[test]
     fn survey_request_preserves_kernel_wire_abi() {
         let mut wire = Cursor::new(Vec::new());
-        survey_request(0x01020304).unwrap().to_bytes(&mut wire).unwrap();
+        survey_request(0x01020304)
+            .unwrap()
+            .to_bytes(&mut wire)
+            .unwrap();
         let mut expected = vec![50, 1, 0, 0];
         expected.extend(wire_attr(3, &0x01020304_u32.to_ne_bytes()));
         assert_eq!(wire.into_inner(), expected);
@@ -524,8 +572,11 @@ mod tests {
 
     #[test]
     fn survey_ignores_missing_zero_or_malformed_frequency() {
-        for fields in [vec![], vec![wire_attr(1, &0_u32.to_ne_bytes())],
-                       vec![wire_attr(1, &[1, 2])]] {
+        for fields in [
+            vec![],
+            vec![wire_attr(1, &0_u32.to_ne_bytes())],
+            vec![wire_attr(1, &[1, 2])],
+        ] {
             assert!(parse_survey(&survey_fields(&fields)).is_none());
         }
     }
@@ -541,9 +592,12 @@ mod tests {
     #[test]
     fn survey_optional_malformed_values_stay_unknown() {
         let payload = survey_fields(&[
-            wire_attr(1, &2412_u32.to_ne_bytes()), wire_attr(2, &[]),
-            wire_attr(4, &[1, 2]), wire_attr(5, &[]),
-            wire_attr(7, &[1]), wire_attr(8, &[1, 2, 3]),
+            wire_attr(1, &2412_u32.to_ne_bytes()),
+            wire_attr(2, &[]),
+            wire_attr(4, &[1, 2]),
+            wire_attr(5, &[]),
+            wire_attr(7, &[1]),
+            wire_attr(8, &[1, 2, 3]),
         ]);
         let entry = parse_survey(&payload).unwrap();
         assert_eq!(entry.channel, Some(1));
@@ -559,7 +613,8 @@ mod tests {
     fn survey_malformed_duplicate_does_not_erase_valid_counter() {
         let payload = survey_fields(&[
             wire_attr(1, &2412_u32.to_ne_bytes()),
-            wire_attr(5, &42_u64.to_ne_bytes()), wire_attr(5, &[1]),
+            wire_attr(5, &42_u64.to_ne_bytes()),
+            wire_attr(5, &[1]),
         ]);
         assert_eq!(parse_survey(&payload).unwrap().time_busy_ms, Some(42));
     }
@@ -591,9 +646,9 @@ mod tests {
     #[test]
     fn invalid_channels_rejected() {
         assert!(channel_to_freq_mhz(0).is_err());
-        assert!(channel_to_freq_mhz(15).is_err());   // gap between 2.4 and 5
-        assert!(channel_to_freq_mhz(35).is_err());   // gap below UNII-1
-        assert!(channel_to_freq_mhz(166).is_err());  // above UNII-3
+        assert!(channel_to_freq_mhz(15).is_err()); // gap between 2.4 and 5
+        assert!(channel_to_freq_mhz(35).is_err()); // gap below UNII-1
+        assert!(channel_to_freq_mhz(166).is_err()); // above UNII-3
         assert!(channel_to_freq_mhz(200).is_err());
     }
 

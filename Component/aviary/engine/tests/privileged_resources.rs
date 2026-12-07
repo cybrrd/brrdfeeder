@@ -162,8 +162,13 @@ fn privileged_resource_child() {
 const CUSTOMER_INSTALLER: &str = include_str!("../../../brrdfeeder/install/brrdfeeder-install.sh");
 
 fn heredoc<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
-    source.split_once(start).expect("missing heredoc start").1
-        .split_once(end).expect("missing heredoc end").0
+    source
+        .split_once(start)
+        .expect("missing heredoc start")
+        .1
+        .split_once(end)
+        .expect("missing heredoc end")
+        .0
 }
 
 #[test]
@@ -191,7 +196,11 @@ fn customer_udev_is_the_verbatim_hardened_block() {
     let start = "NEW_UDEV_CONTENT=$(cat <<EOF\n";
     let end = "\nEOF\n)";
     let rules = heredoc(CUSTOMER_INSTALLER, start, end);
-    let reference = heredoc(include_str!("../../deploy/bootstrap/brrdfeeder-install.sh"), start, end);
+    let reference = heredoc(
+        include_str!("../../deploy/bootstrap/brrdfeeder-install.sh"),
+        start,
+        end,
+    );
     // P0-4 deliberately replaced the legacy single GPS ID with the tested
     // supported-family generator. Keep checking every other hardened byte.
     let gps = "# u-blox 7 GPS / GNSS receiver\nSUBSYSTEM==\"tty\", ATTRS{idVendor}==\"${UBLOX_VENDOR}\", ATTRS{idProduct}==\"${UBLOX_PRODUCT}\", SYMLINK+=\"${GPS_SYMLINK}\", GROUP=\"dialout\", MODE=\"0660\"";
@@ -202,12 +211,19 @@ fn customer_udev_is_the_verbatim_hardened_block() {
     // Hotplug appends the independently allowlist-tested canonical block;
     // all prior non-GPS hardening remains byte-for-byte frozen.
     let hotplug = include_str!("../../deploy/udev/99-cybrrd-brrdfeeder.rules")
-        .split_once("\n# BRRDfeeder supported Bluetooth hotplug;").unwrap().1.trim_end();
+        .split_once("\n# BRRDfeeder supported Bluetooth hotplug;")
+        .unwrap()
+        .1
+        .trim_end();
     let reference = format!("{reference}\n\n# BRRDfeeder supported Bluetooth hotplug;{hotplug}");
     assert_eq!(rules, reference, "customer non-GPS udev hardening drifted");
     let products = "readonly -a UBLOX_PRODUCTS=(01a5 01a6 01a7 01a8 01a9)";
     assert_eq!(CUSTOMER_INSTALLER.matches(products).count(), 1);
-    let generator = heredoc(CUSTOMER_INSTALLER, "GPS_UDEV_RULES=$(", "\n# Operator-declared");
+    let generator = heredoc(
+        CUSTOMER_INSTALLER,
+        "GPS_UDEV_RULES=$(",
+        "\n# Operator-declared",
+    );
     assert_eq!(generator, "for product in \"${UBLOX_PRODUCTS[@]}\"; do\n  printf 'SUBSYSTEM==\"tty\", ATTRS{idVendor}==\"%s\", ATTRS{idProduct}==\"%s\", SYMLINK+=\"%s\", GROUP=\"dialout\", MODE=\"0660\"\\n' \"$UBLOX_VENDOR\" \"$product\" \"$GPS_SYMLINK\"\ndone)");
     // Execute only this exact constant-checked generator: no hardware/effectors.
     let generated = std::process::Command::new("bash").arg("-c").arg(format!(
@@ -218,11 +234,17 @@ fn customer_udev_is_the_verbatim_hardened_block() {
         "SUBSYSTEM==\"tty\", ATTRS{{idVendor}}==\"1546\", ATTRS{{idProduct}}==\"{product}\", SYMLINK+=\"cybrrd_gps\", GROUP=\"dialout\", MODE=\"0660\"\n"
     )).join("");
     assert_eq!(String::from_utf8(generated.stdout).unwrap(), expected);
-    let devices: Vec<_> = rules.lines().filter(|l| l.starts_with("SUBSYSTEM==") || l.starts_with("KERNEL==")).collect();
+    let devices: Vec<_> = rules
+        .lines()
+        .filter(|l| l.starts_with("SUBSYSTEM==") || l.starts_with("KERNEL=="))
+        .collect();
     assert_eq!(devices.len(), 2);
     assert_eq!(devices.len() + expected.lines().count(), 7); // two fixed + five GPS
     for rule in devices {
-        assert!(rule.contains("GROUP=\"dialout\", MODE=\"0660\""), "unsafe device: {rule}");
+        assert!(
+            rule.contains("GROUP=\"dialout\", MODE=\"0660\""),
+            "unsafe device: {rule}"
+        );
     }
     assert!(rules.contains("KERNEL==\"rfkill\", SUBSYSTEM==\"misc\""));
 }
@@ -251,16 +273,37 @@ fn customer_quadlet_has_the_nonroot_identity_contract() {
     ] {
         assert!(quadlet.lines().any(|l| l == line), "missing customer contract: {line}");
     }
-    assert!(!quadlet.lines().any(|l| l == "User=0:0" || l == "NoNewPrivileges=true"));
-    assert_eq!(quadlet.lines().filter(|l| l.starts_with("User=")).count(), 1);
-    assert_eq!(quadlet.lines().filter(|l| l.starts_with("AddCapability=")).count(), 1);
-    assert_eq!(quadlet.lines().filter(|l| l.starts_with("Image=")).collect::<Vec<_>>(), ["Image=${CONTAINER_IMAGE}"]);
+    assert!(!quadlet
+        .lines()
+        .any(|l| l == "User=0:0" || l == "NoNewPrivileges=true"));
+    assert_eq!(
+        quadlet.lines().filter(|l| l.starts_with("User=")).count(),
+        1
+    );
+    assert_eq!(
+        quadlet
+            .lines()
+            .filter(|l| l.starts_with("AddCapability="))
+            .count(),
+        1
+    );
+    assert_eq!(
+        quadlet
+            .lines()
+            .filter(|l| l.starts_with("Image="))
+            .collect::<Vec<_>>(),
+        ["Image=${CONTAINER_IMAGE}"]
+    );
 }
 
 #[test]
 fn customer_installs_the_canonical_identity_helper() {
     assert_eq!(
-        heredoc(CUSTOMER_INSTALLER, "<<'IDENTITY_SH_EOF'\n", "\nIDENTITY_SH_EOF"),
+        heredoc(
+            CUSTOMER_INSTALLER,
+            "<<'IDENTITY_SH_EOF'\n",
+            "\nIDENTITY_SH_EOF"
+        ),
         include_str!("../../deploy/bootstrap/brrdfeeder-image-identity.sh").trim_end()
     );
     assert!(CUSTOMER_INSTALLER.contains("chmod 0755 \"$IDENTITY_INSTALL\""));
@@ -288,6 +331,10 @@ fn customer_identity_and_image_are_fail_closed() {
     }
     assert!(!CUSTOMER_INSTALLER.contains("brrdfeeder-open:latest"));
     assert!(!CUSTOMER_INSTALLER.contains("/home/operator"));
-    assert!(CUSTOMER_INSTALLER.find("Pinned image RepoDigests mismatch").unwrap()
-        < CUSTOMER_INSTALLER.find("NEW_QUADLET=").unwrap());
+    assert!(
+        CUSTOMER_INSTALLER
+            .find("Pinned image RepoDigests mismatch")
+            .unwrap()
+            < CUSTOMER_INSTALLER.find("NEW_QUADLET=").unwrap()
+    );
 }

@@ -180,7 +180,9 @@ async fn fixture_reserves_ephemeral_port_until_peer_starts() {
         assert_ne!(fixture.address.port(), 0);
         assert!(addresses.insert(fixture.address));
         assert_eq!(
-            std::net::TcpListener::bind(fixture.address).unwrap_err().kind(),
+            std::net::TcpListener::bind(fixture.address)
+                .unwrap_err()
+                .kind(),
             std::io::ErrorKind::AddrInUse,
             "outage endpoint must stay reserved until peer startup"
         );
@@ -382,7 +384,10 @@ async fn crash_writer_child() {
     // to the parent while parallel test processes are competing for I/O.
     let pending_ready = ready.with_extension("pending");
     std::fs::write(&pending_ready, b"1000").unwrap();
-    std::fs::File::open(&pending_ready).unwrap().sync_all().unwrap();
+    std::fs::File::open(&pending_ready)
+        .unwrap()
+        .sync_all()
+        .unwrap();
     std::fs::rename(&pending_ready, &ready).unwrap();
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;

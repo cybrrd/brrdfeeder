@@ -43,13 +43,18 @@ pub async fn run_telemetry_pump(
     while let Some(frame) = rx.recv().await {
         let subject = format!("{}.{}", TELEMETRY_SUBJECT_PREFIX, frame.node.id);
         match serde_json::to_vec(&frame) {
-            Ok(bytes) => { let _=handle.publish(subject, bytes).await; },
+            Ok(bytes) => {
+                let _ = handle.publish(subject, bytes).await;
+            }
             Err(e) => {
                 // Serialization failure is a bug, not a network condition.
                 // Count it; the poison frame is dropped.
                 eprintln!("[backhaul] serde error (frame dropped): {}", e);
                 counters.publish_failed.fetch_add(1, Ordering::Relaxed);
-                counters.record_loss(crate::telemetry_loss::Boundary::ProducerHandoff,frame.timestamp_utc);
+                counters.record_loss(
+                    crate::telemetry_loss::Boundary::ProducerHandoff,
+                    frame.timestamp_utc,
+                );
             }
         }
     }

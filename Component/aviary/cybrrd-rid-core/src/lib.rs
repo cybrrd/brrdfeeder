@@ -152,7 +152,9 @@ pub enum PositionUnknownReason {
 impl RidPack {
     /// LOCATION (even unknown/implausible) or aircraft identity is an observation.
     pub fn has_observation(&self) -> bool {
-        self.operational_status.is_some() || self.hardware_serial.is_some() || self.caa_registration.is_some()
+        self.operational_status.is_some()
+            || self.hardware_serial.is_some()
+            || self.caa_registration.is_some()
     }
 }
 
@@ -339,8 +341,7 @@ fn decode_submessages(pack_data: &[u8]) -> RidPack {
                 if data_page == 0 {
                     let last_page_index = chunk[2];
                     let total_length = chunk[3];
-                    let astm_ts =
-                        u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+                    let astm_ts = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
                     out.auth = Some(AuthMeta {
                         auth_type,
                         timestamp_utc: Some(ASTM_EPOCH_UNIX + astm_ts as u64),
@@ -422,8 +423,10 @@ fn system_altitudes(chunk: &[u8]) -> [Option<f32>; 3] {
 }
 
 fn location_coordinates(chunk: &[u8]) -> (i32, i32) {
-    (i32::from_le_bytes([chunk[5], chunk[6], chunk[7], chunk[8]]),
-     i32::from_le_bytes([chunk[9], chunk[10], chunk[11], chunk[12]]))
+    (
+        i32::from_le_bytes([chunk[5], chunk[6], chunk[7], chunk[8]]),
+        i32::from_le_bytes([chunk[9], chunk[10], chunk[11], chunk[12]]),
+    )
 }
 
 fn decode_location(chunk: &[u8]) -> Option<GeoPoint> {
@@ -442,7 +445,11 @@ fn validated_point(lat_raw: i32, lon_raw: i32, alt_raw: u16) -> Option<GeoPoint>
     validated_point_with_altitude(lat_raw, lon_raw, decode_altitude(alt_raw))
 }
 
-fn validated_point_with_altitude(lat_raw: i32, lon_raw: i32, alt_m: Option<f32>) -> Option<GeoPoint> {
+fn validated_point_with_altitude(
+    lat_raw: i32,
+    lon_raw: i32,
+    alt_m: Option<f32>,
+) -> Option<GeoPoint> {
     if position_unknown_reason(lat_raw, lon_raw).is_some() {
         return None;
     }
@@ -458,7 +465,8 @@ fn position_unknown_reason(lat_raw: i32, lon_raw: i32) -> Option<PositionUnknown
     if lat_raw == 0 && lon_raw == 0 {
         Some(PositionUnknownReason::ZeroPair)
     } else if !(-900_000_000..=900_000_000).contains(&lat_raw)
-        || !(-1_800_000_000..=1_800_000_000).contains(&lon_raw) {
+        || !(-1_800_000_000..=1_800_000_000).contains(&lon_raw)
+    {
         Some(PositionUnknownReason::OutOfRange)
     } else {
         None
@@ -471,7 +479,8 @@ mod tests {
 
     fn build_pack_header(count: u8) -> heapless::Vec<u8, 256> {
         let mut v = heapless::Vec::new();
-        v.extend_from_slice(&[0xF1, SUB_MESSAGE_LEN as u8, count]).unwrap();
+        v.extend_from_slice(&[0xF1, SUB_MESSAGE_LEN as u8, count])
+            .unwrap();
         v
     }
 
@@ -497,10 +506,19 @@ mod tests {
         buf[..3].copy_from_slice(&[0xF1, 25, 3]);
         put_basic_id(&mut buf, 3, 1, b"1581FBEXC25AM00D88VJ"); // serial
         put_basic_id(&mut buf, 3 + SUB_MESSAGE_LEN, 2, b"FA3GPQK7L9"); // CAA reg
-        put_location(&mut buf, 3 + 2 * SUB_MESSAGE_LEN, 407_608_000, -953_702_000, 2200);
+        put_location(
+            &mut buf,
+            3 + 2 * SUB_MESSAGE_LEN,
+            407_608_000,
+            -953_702_000,
+            2200,
+        );
 
         let pack = decode_message_pack(&buf).expect("should decode");
-        assert_eq!(pack.hardware_serial.as_deref(), Some("1581FBEXC25AM00D88VJ"));
+        assert_eq!(
+            pack.hardware_serial.as_deref(),
+            Some("1581FBEXC25AM00D88VJ")
+        );
         assert_eq!(pack.caa_registration.as_deref(), Some("FA3GPQK7L9"));
     }
 
@@ -510,7 +528,13 @@ mod tests {
         let mut buf = [0u8; 3 + 2 * SUB_MESSAGE_LEN];
         buf[..3].copy_from_slice(&[0xF1, 25, 2]);
         put_basic_id(&mut buf, 3, 0, b"UNTYPED-SERIAL-01");
-        put_location(&mut buf, 3 + SUB_MESSAGE_LEN, 407_608_000, -953_702_000, 2200);
+        put_location(
+            &mut buf,
+            3 + SUB_MESSAGE_LEN,
+            407_608_000,
+            -953_702_000,
+            2200,
+        );
         let pack = decode_message_pack(&buf).unwrap();
         assert_eq!(pack.hardware_serial.as_deref(), Some("UNTYPED-SERIAL-01"));
         assert!(pack.caa_registration.is_none());
@@ -541,7 +565,10 @@ mod tests {
         put_basic_id(&mut buf, 3, 1, b"SERIAL-ONLY");
         let pack = decode_message_pack(&buf).unwrap();
         assert!(pack.drone_pos.is_none());
-        assert_eq!(pack.position_unknown_reason, Some(PositionUnknownReason::NoLocation));
+        assert_eq!(
+            pack.position_unknown_reason,
+            Some(PositionUnknownReason::NoLocation)
+        );
         assert_eq!(pack.hardware_serial.as_deref(), Some("SERIAL-ONLY"));
     }
 
@@ -551,7 +578,10 @@ mod tests {
         assert_eq!(decode_message_pack(&[]), Err(ParseError::TooShort));
         // A lone non-0xF byte is treated as legacy transport framing and slid
         // off, leaving a 2-byte remainder → TooShort.
-        assert_eq!(decode_message_pack(&[0x10, 25, 1]), Err(ParseError::TooShort));
+        assert_eq!(
+            decode_message_pack(&[0x10, 25, 1]),
+            Err(ParseError::TooShort)
+        );
         // Prefix slid off, but the real header byte is still not a Pack (0xF).
         assert_eq!(
             decode_message_pack(&[0x01, 0x10, 25, 1]),
@@ -625,19 +655,20 @@ mod tests {
     #[test]
     fn real_dji_mini5pro_decodes_serial_and_position() {
         let payload: [u8; 79] = [
-            0x01, 0xf2, 0x19, 0x03,
-            // BASIC_ID (byte1 = 0x12 -> IDType 1 Serial)
-            0x02, 0x12, b'1', b'5', b'8', b'1', b'F', b'9', b'D', b'E', b'C', b'2',
-            b'6', b'1', b'8', b'0', b'2', b'9', b'6', b'6', b'X', b'D', 0x00, 0x00, 0x00,
+            0x01, 0xf2, 0x19, 0x03, // BASIC_ID (byte1 = 0x12 -> IDType 1 Serial)
+            0x02, 0x12, b'1', b'5', b'8', b'1', b'F', b'9', b'D', b'E', b'C', b'2', b'6', b'1',
+            b'8', b'0', b'2', b'9', b'6', b'6', b'X', b'D', 0x00, 0x00, 0x00,
             // LOCATION
-            0x12, 0x16, 0xb5, 0x00, 0x00, 0x12, 0x30, 0x5e, 0x18, 0x6a, 0xba, 0xf6,
-            0xc6, 0x00, 0x00, 0x46, 0x0a, 0xd0, 0x07, 0x2c, 0x04, 0xa6, 0x48, 0x0a, 0x00,
-            // SYSTEM
-            0x42, 0x01, 0x26, 0x31, 0x5e, 0x18, 0xdb, 0xb9, 0xf6, 0xc6, 0x01, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4b, 0x0a, 0xe3, 0x2c, 0xd2, 0x0d, 0x00,
+            0x12, 0x16, 0xb5, 0x00, 0x00, 0x12, 0x30, 0x5e, 0x18, 0x6a, 0xba, 0xf6, 0xc6, 0x00,
+            0x00, 0x46, 0x0a, 0xd0, 0x07, 0x2c, 0x04, 0xa6, 0x48, 0x0a, 0x00, // SYSTEM
+            0x42, 0x01, 0x26, 0x31, 0x5e, 0x18, 0xdb, 0xb9, 0xf6, 0xc6, 0x01, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x4b, 0x0a, 0xe3, 0x2c, 0xd2, 0x0d, 0x00,
         ];
         let pack = decode_message_pack(&payload).expect("real DJI frame must decode");
-        assert_eq!(pack.hardware_serial.as_deref(), Some("1581F9DEC261802966XD"));
+        assert_eq!(
+            pack.hardware_serial.as_deref(),
+            Some("1581F9DEC261802966XD")
+        );
         assert!(pack.caa_registration.is_none());
         let pos = pack.drone_pos.expect("location present");
         assert!(pos.lat != 0.0 || pos.lon != 0.0);
@@ -648,11 +679,19 @@ mod tests {
     fn altitude_coordinate_ranges_remain_rejected() {
         let mut buf = [0u8; 3 + SUB_MESSAGE_LEN];
         buf[..3].copy_from_slice(&[0xF1, 25, 1]);
-        for (lat,lon) in [(900_000_001,0),(-900_000_001,0),(0,1_800_000_001),(0,-1_800_000_001)] {
-            put_location(&mut buf,3,lat,lon,2200);
+        for (lat, lon) in [
+            (900_000_001, 0),
+            (-900_000_001, 0),
+            (0, 1_800_000_001),
+            (0, -1_800_000_001),
+        ] {
+            put_location(&mut buf, 3, lat, lon, 2200);
             let decoded = decode_message_pack(&buf).unwrap();
             assert!(decoded.drone_pos.is_none());
-            assert_eq!(decoded.position_unknown_reason, Some(PositionUnknownReason::OutOfRange));
+            assert_eq!(
+                decoded.position_unknown_reason,
+                Some(PositionUnknownReason::OutOfRange)
+            );
         }
     }
 
@@ -670,11 +709,18 @@ mod tests {
             message[18..20].copy_from_slice(&raw.to_le_bytes());
         }
         let pack = decode_single_message(&message).expect("valid submessage");
-        let point = if message_type == MSG_TYPE_LOCATION { pack.drone_pos } else { pack.operator_pos }
-            .expect("valid lat/lon must survive any altitude code");
+        let point = if message_type == MSG_TYPE_LOCATION {
+            pack.drone_pos
+        } else {
+            pack.operator_pos
+        }
+        .expect("valid lat/lon must survive any altitude code");
         assert_eq!((point.lat, point.lon), (1.0, 2.0));
         let altitude: Option<f32> = point.alt_m;
-        assert_eq!(altitude, expected, "raw altitude {raw:#06x}, type {message_type}");
+        assert_eq!(
+            altitude, expected,
+            "raw altitude {raw:#06x}, type {message_type}"
+        );
 
         if message_type == MSG_TYPE_LOCATION {
             let mut bytes = [0u8; 3 + SUB_MESSAGE_LEN];
@@ -685,16 +731,24 @@ mod tests {
     }
 
     #[test]
-    fn altitude_unknown_location_retains_2d_fix() { assert_altitude(MSG_TYPE_LOCATION, 0, None); }
+    fn altitude_unknown_location_retains_2d_fix() {
+        assert_altitude(MSG_TYPE_LOCATION, 0, None);
+    }
 
     #[test]
-    fn altitude_unknown_system_retains_2d_fix() { assert_altitude(MSG_TYPE_SYSTEM, 0, None); }
+    fn altitude_unknown_system_retains_2d_fix() {
+        assert_altitude(MSG_TYPE_SYSTEM, 0, None);
+    }
 
     #[test]
-    fn altitude_maximum_location_is_valid() { assert_altitude(MSG_TYPE_LOCATION, 0xFFFF, Some(31767.5)); }
+    fn altitude_maximum_location_is_valid() {
+        assert_altitude(MSG_TYPE_LOCATION, 0xFFFF, Some(31767.5));
+    }
 
     #[test]
-    fn altitude_maximum_system_is_valid() { assert_altitude(MSG_TYPE_SYSTEM, 0xFFFF, Some(31767.5)); }
+    fn altitude_maximum_system_is_valid() {
+        assert_altitude(MSG_TYPE_SYSTEM, 0xFFFF, Some(31767.5));
+    }
 
     #[test]
     fn altitude_known_zero_and_ordinary_values() {
@@ -708,13 +762,24 @@ mod tests {
     #[test]
     fn altitude_all_six_field_offsets_share_optional_encoding() {
         for (offsets, decode) in [
-            ([13, 15, 17], location_altitudes as fn(&[u8]) -> [Option<f32>; 3]),
-            ([13, 15, 18], system_altitudes as fn(&[u8]) -> [Option<f32>; 3]),
+            (
+                [13, 15, 17],
+                location_altitudes as fn(&[u8]) -> [Option<f32>; 3],
+            ),
+            (
+                [13, 15, 18],
+                system_altitudes as fn(&[u8]) -> [Option<f32>; 3],
+            ),
         ] {
             for field in 0..3 {
-                for (raw, expected) in [(0_u16, None), (1, Some(-999.5)),
-                    (1999, Some(-0.5)), (2000, Some(0.0)), (2200, Some(100.0)),
-                    (65535, Some(31767.5))] {
+                for (raw, expected) in [
+                    (0_u16, None),
+                    (1, Some(-999.5)),
+                    (1999, Some(-0.5)),
+                    (2000, Some(0.0)),
+                    (2200, Some(100.0)),
+                    (65535, Some(31767.5)),
+                ] {
                     let mut message = [0u8; 25];
                     for offset in offsets {
                         message[offset..offset + 2].copy_from_slice(&2200_u16.to_le_bytes());

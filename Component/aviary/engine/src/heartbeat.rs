@@ -564,8 +564,13 @@ pub fn build_payload(
             trusted,
         )
     });
-    if fleet.and_then(|f|f.loss.as_ref()).is_some_and(|c|c.loss.lock().unwrap_or_else(|e|e.into_inner()).impaired())
-        && management_status!=Some(crate::silver::ManagementStatus::Blocked) {management_status=Some(crate::silver::ManagementStatus::Attention);}
+    if fleet
+        .and_then(|f| f.loss.as_ref())
+        .is_some_and(|c| c.loss.lock().unwrap_or_else(|e| e.into_inner()).impaired())
+        && management_status != Some(crate::silver::ManagementStatus::Blocked)
+    {
+        management_status = Some(crate::silver::ManagementStatus::Attention);
+    }
     let (engine_version, image_digest, build_seq, channel, os_clock_trusted, policy_ack) =
         match fleet {
             Some(f) => (

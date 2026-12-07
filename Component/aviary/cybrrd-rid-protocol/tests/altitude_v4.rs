@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Macawi LLC
 use cybrrd_rid_protocol::astm::parse_message_pack;
-use cybrrd_rid_protocol::models::{NormalizedTelemetry, Node, NodeLocation, WIRE_FORMAT_VERSION};
+use cybrrd_rid_protocol::models::{Node, NodeLocation, NormalizedTelemetry, WIRE_FORMAT_VERSION};
 use serde_json::{json, Value};
 
 // Synthetic LOCATION + SYSTEM pack. Absolute raw codes, not the decoder's
@@ -27,18 +27,29 @@ fn frame(raw: u16) -> Value {
     serde_json::to_value(NormalizedTelemetry {
         wire_format_version: Some(WIRE_FORMAT_VERSION),
         node: Node {
-            id: "d27-test".into(), version: "d27".into(),
-            location: NodeLocation { lat: 1.0, lon: 2.0, alt_m: 10.0, position_source: None },
+            id: "d27-test".into(),
+            version: "d27".into(),
+            location: NodeLocation {
+                lat: 1.0,
+                lon: 2.0,
+                alt_m: 10.0,
+                position_source: None,
+            },
         },
-        timestamp_utc: 1_789_819_200_000, data,
-    }).unwrap()
+        timestamp_utc: 1_789_819_200_000,
+        data,
+    })
+    .unwrap()
 }
 
 #[test]
 fn altitude_wire_unknown_omits_member_without_losing_2d_fix() {
     let value = frame(0);
     for name in ["pressure_altitude", "height", "area_ceiling", "area_floor"] {
-        assert!(!value.to_string().contains(name), "deferred field leaked: {name}");
+        assert!(
+            !value.to_string().contains(name),
+            "deferred field leaked: {name}"
+        );
     }
     for point in [&value["data"]["pos"], &value["data"]["operator_pos"]] {
         assert_eq!(point, &json!({"lat": 1.0, "lon": 2.0}));
@@ -66,7 +77,9 @@ fn altitude_wire_known_zero_is_numeric() {
 }
 
 #[test]
-fn altitude_wire_version_is_four() { assert_eq!(WIRE_FORMAT_VERSION, 4); }
+fn altitude_wire_version_is_four() {
+    assert_eq!(WIRE_FORMAT_VERSION, 4);
+}
 
 #[test]
 fn d30_version_provenance_is_optional_not_inferred_from_node_build() {

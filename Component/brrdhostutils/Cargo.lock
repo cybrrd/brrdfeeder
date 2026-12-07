@@ -161,6 +161,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "brrd-hostd"
+version = "0.1.0"
+dependencies = [
+ "brrd-core",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
+]
+
+[[package]]
 name = "brrdctl"
 version = "0.1.0"
 dependencies = [

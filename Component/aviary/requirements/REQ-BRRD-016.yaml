@@ -61,7 +61,7 @@ provenance:
     Acceptance-first behavioral red on the pre-scheduler code, deterministic
     schedule simulator with pre-registered expected numbers, mutation checks
     (lock-on reintroduction and social-dwell shrink each fail a test), Rust
-    1.88 workspace, hosted contracts/CodeQL, and the ARM64 release helper.
+    workspace tests, hosted contracts/CodeQL, and the ARM64 release helper.
     Software/simulator verified only: no field schedule validation has been
     run; the heartbeat dwell/hit accounting exists so it can be.
 references:

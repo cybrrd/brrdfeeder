@@ -72,7 +72,7 @@ cc -std=gnu11 -Wall -Wextra -I "$ORACLE/libopendroneid" \
   -lm -o nan-oracle
 ./nan-oracle > regenerated.json
 cmp regenerated.json "$PUBLIC/Component/aviary/cybrrd-rid-protocol/tests/fixtures/nan-oracle.json"
-cargo +1.88.0 test --locked --manifest-path "$PUBLIC/Component/aviary/Cargo.toml" \
+cargo +1.100.1 test --locked --manifest-path "$PUBLIC/Component/aviary/Cargo.toml" \
   -p cybrrd-rid-protocol --test wifi_nan
 ```
 

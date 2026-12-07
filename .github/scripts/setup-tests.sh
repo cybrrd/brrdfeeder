@@ -33,10 +33,10 @@ curl --fail --show-error --location --max-time 120 \
   "https://static.rust-lang.org/rustup/archive/1.28.2/$rust_arch/rustup-init" -o "$rust_installer"
 printf '%s  %s\n' "$rust_sha" "$rust_installer" | sha256sum -c -
 chmod 0700 "$rust_installer"
-"$rust_installer" -y --profile minimal --default-toolchain 1.88.0 --no-modify-path
+"$rust_installer" -y --profile minimal --default-toolchain 1.100.1 --no-modify-path
 export PATH="$CARGO_HOME/bin:$PATH"
 printf '%s\n' "$CARGO_HOME/bin" >> "$GITHUB_PATH"
-rustup toolchain install 1.88.0 --profile minimal --component clippy,rustfmt
+rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
 cargo fetch --locked --manifest-path Component/aviary/Cargo.toml
 podman pull docker.io/library/nats@sha256:e4bf19f15fd3218814a4e3c9e0064e1334bd8aa20d5984b9f1a0afd084f8cc00
 os_base=$(awk '$1=="FROM" {print $2}' Component/brrdfeeder/install/tests/Containerfile)

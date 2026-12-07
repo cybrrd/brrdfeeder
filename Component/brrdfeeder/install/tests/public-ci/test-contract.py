@@ -77,7 +77,9 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertIn('rust_installer="$rust_installer_dir/rustup-init"',text)
         self.assertIn('trap \'rm -f "$rust_installer"; rmdir "$rust_installer_dir"\' EXIT',text)
         verify="printf '%s  %s\\n' \"$rust_sha\" \"$rust_installer\" | sha256sum -c -"
-        execute='"$rust_installer" -y --profile minimal --default-toolchain 1.88.0 --no-modify-path'
+        channel=tomllib.loads((ROOT/'rust-toolchain.toml').read_text())['toolchain']['channel']
+        self.assertIn(f'rustup toolchain install {channel} --profile minimal --component clippy,rustfmt',text)
+        execute=f'"$rust_installer" -y --profile minimal --default-toolchain {channel} --no-modify-path'
         self.assertIn(verify,text)
         self.assertIn(execute,text)
         self.assertLess(text.index(verify),text.index(execute))

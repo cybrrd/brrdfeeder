@@ -2,6 +2,6 @@
 # SPDX-FileCopyrightText: 2026 Macawi LLC
 # D20: pin the verified shared floor; version bumps require floor CI + review.
 [toolchain]
-channel = "1.88.0"
+channel = "1.100.1"
 profile = "minimal"
 components = ["clippy", "rustfmt"]

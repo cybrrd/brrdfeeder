@@ -419,3 +419,8 @@ impl Writer {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod fixtures;
+#[cfg(test)]
+mod writer_tests;

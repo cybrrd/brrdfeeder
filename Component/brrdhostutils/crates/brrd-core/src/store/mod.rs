@@ -129,3 +129,23 @@ fn read_table<T: DeserializeOwned>(
     }
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reader_cannot_create_or_write() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state");
+        assert!(matches!(Reader::open(&path), Err(StoreError::Absent)));
+        assert!(!path.exists());
+        Connection::open(&path)?.execute_batch("CREATE TABLE marker(value INTEGER)")?;
+        let r = Reader::open(&path)?;
+        r.0.execute_batch("PRAGMA query_only=OFF")?;
+        assert!(
+            matches!(r.0.execute("INSERT INTO marker VALUES(1)",[]),Err(rusqlite::Error::SqliteFailure(e,_)) if e.code==rusqlite::ErrorCode::ReadOnly),
+            "reader can write"
+        );
+        Ok(())
+    }
+}

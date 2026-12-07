@@ -15,3 +15,6 @@ sysinfo = { version = "0.40", default-features = false, features = ["system", "d
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile = "3"

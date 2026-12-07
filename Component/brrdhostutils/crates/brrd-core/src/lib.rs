@@ -220,3 +220,5 @@ mod tests {
         assert_eq!(plain_label("/disk\n\u{1b}[31m"), "/disk\\n\\u{1b}[31m");
     }
 }
+
+pub mod store;

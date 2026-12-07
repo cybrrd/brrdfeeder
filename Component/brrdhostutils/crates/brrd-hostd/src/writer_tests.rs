@@ -623,3 +623,151 @@ fn schema_v1_has_the_registered_columns_and_keys() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn rebooted_receiver_needs_new_inventory_and_counter() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut w = Writer::open(&f.path, "B", "W2", stamp(12000), Limits::default())?;
+    w.running(stamp(12000))?;
+    let s = f.read()?;
+    let mut gps = s.slots.into_iter().find(|r| r.slot == Slot::Gps).unwrap();
+    gps.state = SlotState::Active;
+    gps.engine_gen = Some(7);
+    let host = s
+        .coverage
+        .into_iter()
+        .find(|r| r.covered_source == Source::Host)
+        .unwrap();
+    let mut engine = host.clone();
+    engine.covered_source = Source::Engine;
+    let old = Observation {
+        kind: EventKind::InventoryComplete,
+        source: Source::Host,
+        method: Method::Reconcile,
+        time: stamp(12000),
+        reason: "Synthetic inventory".into(),
+        detail: image(&json!({"covered_source":"host","epoch":1}))?,
+        changes: vec![
+            Mutation::Put(Box::new(Row::Coverage(host.clone()))),
+            Mutation::Put(Box::new(Row::Coverage(engine))),
+            Mutation::Put(Box::new(Row::Slot(gps.clone()))),
+        ],
+    };
+    w.publish(&[old], stamp(12000))?;
+    let s = f.read()?;
+    let active = s.slots.iter().find(|r| r.slot == Slot::Gps);
+    assert_eq!(
+        s.slot_freshness(
+            active,
+            Clock {
+                boot: "B",
+                ms: 12000,
+                trusted_utc_ms: None
+            }
+        ),
+        Freshness::Current
+    );
+    drop(w);
+    let clock = Clock {
+        boot: "C",
+        ms: 1,
+        trusted_utc_ms: None,
+    };
+    let s = f.read()?;
+    let active = s.slots.iter().find(|r| r.slot == Slot::Gps).unwrap();
+    assert_eq!(active.state, SlotState::Active);
+    assert_eq!(s.slot_freshness(Some(active), clock), Freshness::Stale);
+    assert_eq!(active.evidence.age_ms(clock), None);
+    let now = Stamp {
+        ms: 2,
+        utc_ms: None,
+    };
+    let mut w = Writer::open(&f.path, "C", "W3", now, Limits::default())?;
+    assert_eq!(w.head().evidence.boot_count, 1);
+    w.running(now)?;
+    gps.state = SlotState::Empty;
+    gps.selection = Selection::None;
+    gps.attachment = None;
+    gps.model_key = None;
+    gps.binding_gen = None;
+    gps.engine_gen = None;
+    let mut host = host;
+    host.last_positive_ms = Some(2);
+    host.deadline_ms = Some(2 + LEASE_MS);
+    host.epoch += 1;
+    let absent = Observation {
+        kind: EventKind::MissedEvent,
+        source: Source::Host,
+        method: Method::Reconcile,
+        time: now,
+        reason: "Confirmed absent in new boot".into(),
+        detail: image(
+            &json!({"covered_source":"host","affected_table":"devices","affected_key":["B",7],"since_ms":null,"confirmed_ms":2}),
+        )?,
+        changes: vec![
+            Mutation::Delete {
+                table: "devices",
+                key: vec![json!("B"), json!(7)],
+            },
+            Mutation::Put(Box::new(Row::Slot(gps))),
+            Mutation::Put(Box::new(Row::Coverage(host))),
+        ],
+    };
+    w.publish(&[absent], now)?;
+    let s = f.read()?;
+    assert!(s.devices.is_empty());
+    let gps = s.slots.iter().find(|r| r.slot == Slot::Gps).unwrap();
+    assert_eq!(gps.evidence.boot_id, "C");
+    assert_eq!(gps.state, SlotState::Empty);
+    assert_eq!(
+        s.slot_freshness(Some(gps), Clock { ms: 2, ..clock }),
+        Freshness::Current
+    );
+    let count = w.head().evidence.boot_count;
+    drop(w);
+    let w = Writer::open(&f.path, "C", "W4", now, Limits::default())?;
+    assert_eq!(w.head().evidence.boot_count, count + 1);
+    Ok(())
+}
+
+#[test]
+fn concurrent_snapshot_readers_pin_complete_revisions() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut w = Writer::open(&f.path, "B", "W2", stamp(11000), Limits::default())?;
+    let path = &f.path;
+    let barrier = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| -> Result<()> {
+        let mut readers = Vec::new();
+        for _ in 0..2 {
+            readers.push(scope.spawn(|| -> Result<()> {
+                let mut r = Reader::open(path)?;
+                barrier.wait();
+                for _ in 0..12 {
+                    let s = r.snapshot()?;
+                    let head = &s.history_window[0];
+                    assert_eq!(head.head_rev, s.events.last().unwrap().revision);
+                    assert_eq!(
+                        s.coverage
+                            .iter()
+                            .find(|r| r.covered_source == Source::Writer)
+                            .unwrap()
+                            .evidence
+                            .revision,
+                        head.head_rev
+                    );
+                    assert!(s.slots.iter().any(|r| r.slot == Slot::Gps));
+                    assert!(s.containers.is_empty());
+                }
+                Ok(())
+            }));
+        }
+        barrier.wait();
+        for t in 11001..11013 {
+            w.running(stamp(t))?;
+        }
+        for r in readers {
+            r.join().unwrap()?;
+        }
+        Ok(())
+    })
+}

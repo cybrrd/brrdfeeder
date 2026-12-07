@@ -21,7 +21,7 @@ curl --fail --show-error --location --max-time 120 \
   "https://static.rust-lang.org/rustup/archive/1.28.2/$rust_arch/rustup-init" -o "$rust_installer"
 printf '%s  %s\n' "$rust_sha" "$rust_installer" | sha256sum -c -
 chmod 0700 "$rust_installer"
-"$rust_installer" -y --profile minimal --default-toolchain 1.100.0 --no-modify-path
+"$rust_installer" -y --profile minimal --default-toolchain 1.100.1 --no-modify-path
 export PATH="$CARGO_HOME/bin:$PATH"
 printf '%s\n' "$CARGO_HOME/bin" >> "$GITHUB_PATH"
-rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
+rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt

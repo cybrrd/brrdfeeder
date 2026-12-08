@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -150,6 +151,25 @@ def measure_host(directory, linker_build, ctx):
     evidence = {'sha256': sha(host), 'predicate': host_predicate(ctx, int(linker_build))}
     (directory/'measurement.json').write_text(json.dumps(evidence, sort_keys=True)+'\n')
 
+def prepare_host(root, ctx):
+    directory = root/'host-updater'
+    verify_host(directory)
+    measurement = directory/'measurement.json'
+    regular(measurement)
+    evidence = json.loads(measurement.read_text())
+    predicate = host_predicate(ctx, evidence['predicate']['build_seq'])
+    # Compare typed JSON, including the attempt, against the protected job context.
+    require(json.dumps(evidence['predicate'], sort_keys=True) == json.dumps(predicate, sort_keys=True),
+            'helper measurement origin or target mismatch')
+    staged = root/'release-notes'/HOST_ASSET
+    staged.parent.mkdir(exist_ok=True)
+    shutil.copyfile(directory/HOST_ASSET, staged)
+    digest = sha(staged)
+    require(digest == evidence['sha256'], 'staged helper differs from measurement')
+    (root/'host-predicate.json').write_text(json.dumps(predicate, sort_keys=True)+'\n')
+    with Path(os.environ['GITHUB_OUTPUT']).open('a') as outputs:
+        print('subject-digest=sha256:'+digest, file=outputs)
+
 def main():
     mode = sys.argv[1]
     args = sys.argv[2:]
@@ -159,6 +179,9 @@ def main():
     if mode == 'context':
         require(not args, 'unexpected context arguments')
         print(json.dumps(context(dry_run)))
+    elif mode == 'prepare-host':
+        require(not args and not dry_run, 'prepare-host requires a tagged release')
+        prepare_host(Path(os.environ['RUNNER_TEMP']), context())
     elif mode == 'measure-host':
         require(len(args) == 2, 'measure-host requires artifact directory and linker build')
         measure_host(Path(args[0]), args[1], context(dry_run))

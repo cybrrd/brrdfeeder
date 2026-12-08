@@ -93,6 +93,9 @@ jobs:
       - name: Pinned Python runtime
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.13.5'}
+      - name: Verify measured helper and stage release bytes
+        id: helper
+        run: python3 .github/scripts/release-metadata.py prepare-host
       - name: Pinned publication tools (no build)
         run: bash .github/scripts/setup-release.sh publish
       - name: Verify both archives, publish exact digests and keyless-sign
@@ -119,10 +122,21 @@ jobs:
           push-to-registry: false
           create-storage-record: false
           github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Attest measured helper
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        with:
+          subject-name: brrdfeeder-release-arm64
+          subject-digest: ${{ steps.helper.outputs.subject-digest }}
+          predicate-type: https://github.com/cybrrd/brrdfeeder/attestations/host-helper/v1
+          predicate-path: ${{ runner.temp }}/host-predicate.json
+          push-to-registry: false
+          create-storage-record: false
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Create draft release with changelog, digests, SBOMs and attestation URLs
         run: python3 .github/scripts/draft-release.py
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ATTESTED_HELPER_DIGEST: ${{ steps.helper.outputs.subject-digest }}
           ENGINE_ATTESTATION_URL: ${{ steps.engine-provenance.outputs.attestation-url }}
           CONSOLE_ATTESTATION_URL: ${{ steps.console-provenance.outputs.attestation-url }}
       - name: Retain approved release receipts

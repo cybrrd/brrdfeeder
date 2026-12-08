@@ -37,9 +37,10 @@ for receipt in records:
         shutil.copyfile(source, dest)
         assets.append(str(dest))
 # The bootstrap helper is independently installer-pinned, not history-numbered.
-host = root/'host-updater/brrdfeeder-release-arm64'
-shutil.copyfile(host, out/host.name)
-assets.append(str(out/host.name))
+host = out/metadata.HOST_ASSET
+metadata.require('sha256:'+metadata.sha(host) == os.environ.get('ATTESTED_HELPER_DIGEST'),
+                 'staged helper differs from attested subject')
+assets.append(str(host))
 license_file = root/'host-updater/GO-LICENSE'
 metadata.regular(license_file)
 shutil.copyfile(license_file, out/'GO-LICENSE')

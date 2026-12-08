@@ -30,7 +30,7 @@ class Scaffold(unittest.TestCase):
                          ['publish-sign'])
 
     def test_python_runtime_is_pinned_in_both_release_phases(self):
-        for name in ('images', 'publish-sign'):
+        for name in ('images', 'host-updater', 'publish-sign'):
             steps = workflow('release.yml')['jobs'][name]['steps']
             setups = [s for s in steps if s.get('uses', '').startswith('actions/setup-python@')]
             self.assertEqual(len(setups), 1, name)
@@ -128,6 +128,7 @@ class Scaffold(unittest.TestCase):
         self.assertEqual(draft['run'], 'python3 .github/scripts/draft-release.py')
         self.assertEqual(draft['env'], {
             'GH_TOKEN': '${{ secrets.GITHUB_TOKEN }}',
+            'ATTESTED_HELPER_DIGEST': '${{ steps.helper.outputs.subject-digest }}',
             'ENGINE_ATTESTATION_URL':
                 '${{ steps.engine-provenance.outputs.attestation-url }}',
             'CONSOLE_ATTESTATION_URL':
@@ -143,6 +144,38 @@ class Scaffold(unittest.TestCase):
         self.assertIn('"$RUNNER_TEMP/registry-auth/config.json"', cleanup['run'])
         self.assertNotIn('~/.docker', text := (ROOT/'.github/workflows/release.yml').read_text())
         self.assertNotIn('$GITHUB_ENV', text)
+
+    def test_host_measurement_and_typed_attestation_boundary(self):
+        jobs = workflow('release.yml')['jobs']
+        build = jobs['host-updater']
+        self.assertEqual(build['permissions'], {'contents': 'read'})
+        self.assertEqual(build['runs-on'], 'ubuntu-24.04-arm')
+        measure = next(i for i,s in enumerate(build['steps']) if '--measure' in s.get('run', ''))
+        upload = next(i for i,s in enumerate(build['steps']) if 'upload-artifact@' in s.get('uses', ''))
+        self.assertLess(measure, upload)
+        self.assertEqual(build['steps'][upload]['with']['name'], 'host-updater')
+        steps = jobs['publish-sign']['steps']
+        download = next(i for i,s in enumerate(steps) if s.get('with', {}).get('name') == 'host-updater')
+        self.assertEqual(steps[download]['with'], {'name':'host-updater', 'path':'${{ runner.temp }}/host-updater'})
+        stage = next(i for i,s in enumerate(steps) if s.get('id') == 'helper')
+        self.assertEqual(steps[stage]['run'], 'python3 .github/scripts/release-metadata.py prepare-host')
+        matches = [(job, i, s) for job,j in jobs.items() for i,s in enumerate(j.get('steps', []))
+                   if s.get('uses','').startswith('actions/attest@')]
+        self.assertEqual(len(matches), 1)
+        job, attest, action = matches[0]
+        self.assertEqual(job, 'publish-sign')
+        self.assertEqual(action['with'], {
+            'subject-name': 'brrdfeeder-release-arm64',
+            'subject-digest': '${{ steps.helper.outputs.subject-digest }}',
+            'predicate-type': 'https://github.com/cybrrd/brrdfeeder/attestations/host-helper/v1',
+            'predicate-path': '${{ runner.temp }}/host-predicate.json',
+            'push-to-registry': False, 'create-storage-record': False,
+            'github-token': '${{ secrets.GITHUB_TOKEN }}',
+        })
+        draft = next(i for i,s in enumerate(steps) if 'draft-release.py' in s.get('run', ''))
+        self.assertTrue(download < stage < attest < draft)
+        self.assertNotIn('if', action)
+        self.assertNotIn('continue-on-error', action)
 
     def test_native_builds_and_stable_full_gate(self):
         release = workflow('release.yml')

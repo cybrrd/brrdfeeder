@@ -66,6 +66,96 @@ class HostMeasurement(unittest.TestCase):
                 self.measure(expected=value, probe=(value+'\n').encode())
 
 class Release(unittest.TestCase):
+    def test_helper_handoff_refuses_changed_digest_and_missing_measurement(self):
+        for failure in ('missing', 'digest'):
+            with self.subTest(failure=failure), ReleaseFixture() as f:
+                root = f.work/'out'
+                measurement = root/'host-updater/measurement.json'
+                if failure == 'missing':
+                    measurement.unlink()
+                else:
+                    record = json.loads(measurement.read_text())
+                    record['sha256'] = '0'*64
+                    measurement.write_text(json.dumps(record))
+                result = f.run('release-metadata.py', 'prepare-host')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('measurement', result.stderr)
+                self.assertFalse((root/'host-predicate.json').exists())
+                self.assertFalse(Path(f.env['GITHUB_OUTPUT']).exists())
+
+    def test_helper_handoff_refuses_foreign_measurements(self):
+        changes = dict(tag='v0.0.1', workflow_ref='other', revision='f'*40, run_id=456,
+                       run_attempt=2, os='freebsd', architecture='amd64', build_seq=False)
+        for field, value in changes.items():
+            with self.subTest(field=field), ReleaseFixture() as f:
+                path = f.work/'out/host-updater/measurement.json'
+                evidence = json.loads(path.read_text())
+                evidence['predicate'][field] = value
+                path.write_text(json.dumps(evidence))
+                self.assertNotEqual(f.run('release-metadata.py', 'prepare-host').returncode, 0)
+                self.assertFalse(Path(f.env['GITHUB_OUTPUT']).exists())
+
+    def test_draft_rechecks_the_attested_staged_bytes(self):
+        with ReleaseFixture() as f:
+            f.build_both()
+            self.assertEqual(f.run('publish-images.sh').returncode, 0)
+            self.assertEqual(f.run('release-metadata.py', 'prepare-host').returncode, 0)
+            (f.work/'out/release-notes/brrdfeeder-release-arm64').write_bytes(b'drift')
+            result = f.run('draft-release.py')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('differs from attested subject', result.stderr)
+            self.assertFalse(any(name == 'gh' for name, _ in f.calls()))
+
+    def test_helper_attestation_preserves_v1_release_bytes(self):
+        with ReleaseFixture() as f:
+            f.build_both()
+            root = f.work/'out'
+            out = root/'release-notes'
+            host = 'brrdfeeder-release-arm64'
+            (out/host).unlink()  # Only the production staging step can supply it.
+            stage = f.run('release-metadata.py', 'prepare-host')
+            self.assertEqual(stage.returncode, 0, stage.stderr)
+            self.assertEqual(json.loads((root/'host-predicate.json').read_text()), f.predicate)
+            def sha(data):
+                return hashlib.sha256(data).hexdigest()
+            name, digest = Path(f.env['GITHUB_OUTPUT']).read_text().strip().split('=', 1)
+            self.assertEqual(name, 'subject-digest')
+            self.assertEqual(digest, 'sha256:'+sha((out/host).read_bytes()))
+            self.assertEqual(f.run('publish-images.sh').returncode, 0)
+            draft = f.run('draft-release.py', ATTESTED_HELPER_DIGEST=digest)
+            self.assertEqual(draft.returncode, 0, draft.stderr)
+
+            # Reconstruct the original ordered public assets from the same fixture inputs.
+            assets = {}
+            images = {}
+            links = {}
+            refs = []
+            for component in ('engine', 'console'):
+                folder = root/'release'/component
+                for file in ('sbom.cdx.json', 'metadata.json', 'image.txt'):
+                    assets[component+'-'+file] = (folder/file).read_bytes()
+                record = json.loads(assets[component+'-metadata.json'])
+                images[component] = dict(repository=record['image'], digest=record['digest'],
+                                         revision=record['revision'], build_seq=record['build_seq'])
+                refs.append(record['image']+'@'+record['digest'])
+                links[component] = f.env[component.upper()+'_ATTESTATION_URL']
+            for file in (host, 'GO-LICENSE'):
+                assets[file] = (root/'host-updater'/file).read_bytes()
+            assets['attestations.json'] = (json.dumps(links, indent=2)+'\n').encode()
+            assets['digests.txt'] = ('\n'.join(refs)+'\n').encode()
+            receipt = dict(schema='cybrrd.release-receipt.v1', repository='cybrrd/brrdfeeder',
+                           tag='v1.2.3', product_version='1.2.3', revision=f.env['GITHUB_SHA'],
+                           event='push', build_seq=1001, workflow_ref=f.env['GITHUB_WORKFLOW_REF'],
+                           run_id=12345, run_attempt=1, images=images,
+                           assets={name:sha(data) for name,data in assets.items()})
+            assets['release-receipt.json'] = (json.dumps(receipt, sort_keys=True, indent=2)+'\n').encode()
+            assets['release-receipt.sigstore.json'] = b'{"fixture_only":true}'
+            assets['SHA256SUMS'] = ''.join(f'{sha(data)}  {name}\n' for name,data in assets.items()).encode()
+            args = next(args for name,args in f.calls() if name == 'gh')
+            paths = [Path(arg) for arg in args[args.index('--notes-file')+2:]]
+            self.assertEqual(paths, [out/name for name in assets])
+            self.assertEqual({p.name:p.read_bytes() for p in paths}, assets)
+
     def test_signed_receipt_binds_same_run_and_every_asset(self):
         with ReleaseFixture() as f:
             f.build_both()

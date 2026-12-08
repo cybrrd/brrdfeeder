@@ -84,10 +84,13 @@ class Release(unittest.TestCase):
                 self.assertFalse(Path(f.env['GITHUB_OUTPUT']).exists())
 
     def test_helper_handoff_refuses_foreign_measurements(self):
-        changes = dict(tag='v0.0.1', workflow_ref='other', revision='f'*40, run_id=456,
-                       run_attempt=2, os='freebsd', architecture='amd64', build_seq=False)
-        for field, value in changes.items():
-            with self.subTest(field=field), ReleaseFixture() as f:
+        changes = [
+            ('tag', 'v0.0.1'), ('workflow_ref', 'other'), ('revision', 'f'*40),
+            ('run_id', 456), ('run_attempt', 2), ('os', 'freebsd'), ('architecture', 'amd64'),
+            ('build_seq', False), ('build_seq', True),
+        ]
+        for field, value in changes:
+            with self.subTest(field=field, value=value), ReleaseFixture() as f:
                 path = f.work/'out/host-updater/measurement.json'
                 evidence = json.loads(path.read_text())
                 evidence['predicate'][field] = value

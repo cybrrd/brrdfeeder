@@ -2,14 +2,68 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Macawi LLC
 """Behavioral approval/artifact boundary checks with inert publication tools."""
+import importlib.util
 import json
 import hashlib
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
+import release_fixture
 from release_fixture import ReleaseFixture
+
+class HostMeasurement(unittest.TestCase):
+    def setUp(self):
+        location = release_fixture.ROOT/'.github/scripts/release-metadata.py'
+        spec = importlib.util.spec_from_file_location('metadata', location)
+        self.metadata = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.metadata)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+        self.host = self.directory/'brrdfeeder-release-arm64'
+        self.header = bytearray(64)
+        self.header[:6] = b'\x7fELF\x02\x01'
+        self.header[18:20] = (183).to_bytes(2, 'little')
+        self.ctx = dict(revision='a'*40, tag='v1.2.3', workflow_ref='workflow@ref',
+                        run_id=42, run_attempt=1, build_seq=1042)
+
+    def measure(self, os_name='linux', arch='arm64', probe=b'7\n', expected='7'):
+        self.host.write_bytes(self.header)
+        settings = [{'Key': 'GOOS', 'Value': os_name}, {'Key': 'GOARCH', 'Value': arch}]
+        with patch.object(self.metadata, 'command', return_value=json.dumps({'Settings': settings})) as info, \
+             patch.object(self.metadata.subprocess, 'check_output', return_value=probe) as execute:
+            self.metadata.measure_host(self.directory, expected, self.ctx)
+            info.assert_called_once_with('go', 'version', '-m', '-json', str(self.host))
+            execute.assert_called_once_with([self.host, 'build-seq'], timeout=5)
+
+    def test_measurement_binds_probe_and_origin_to_executable(self):
+        self.measure()
+        actual = json.loads((self.directory/'measurement.json').read_text())
+        self.assertEqual(actual, {'sha256': hashlib.sha256(self.header).hexdigest(),
+                                 'predicate': dict(self.ctx, os='linux', architecture='arm64', build_seq=7)})
+
+    def test_wrong_elf_machine(self):
+        self.header[18:20] = (62).to_bytes(2, 'little')
+        with self.assertRaisesRegex(ValueError, 'AArch64 ELF'):
+            self.measure()
+
+    def test_wrong_go_target(self):
+        for target in [('freebsd', 'arm64'), ('linux', 'amd64')]:
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, 'helper Go target'):
+                self.measure(*target)
+
+    def test_probe_must_match_linker_build(self):
+        for reply in (b'8\n', b'07\n', b'7'):
+            with self.subTest(reply=reply), self.assertRaisesRegex(ValueError, 'probe differs'):
+                self.measure(probe=reply)
+
+    def test_build_is_positive_uint64(self):
+        for value in ('0', '01', str(2**64)):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.measure(expected=value, probe=(value+'\n').encode())
 
 class Release(unittest.TestCase):
     def test_signed_receipt_binds_same_run_and_every_asset(self):

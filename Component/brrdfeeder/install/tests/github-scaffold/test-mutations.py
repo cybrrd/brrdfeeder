@@ -25,6 +25,15 @@ checkout_pin=re.search(r'actions/checkout@[0-9a-f]{40}\b',
 if checkout_pin is None:
     raise AssertionError('missing SHA-pinned checkout mutation target')
 cases=[
+    ('helper-wrong-machine','.github/scripts/release-metadata.py',
+     "int.from_bytes(header[18:20], 'little') == 183", 'True',
+     behavior.HostMeasurement,'test_wrong_elf_machine'),
+    ('helper-wrong-os','.github/scripts/release-metadata.py',
+     "target.get('GOOS') == 'linux'", 'True',
+     behavior.HostMeasurement,'test_wrong_go_target'),
+    ('helper-probe-mismatch','.github/scripts/release-metadata.py',
+     "probe == (linker_build+'\\n').encode('ascii')", 'True',
+     behavior.HostMeasurement,'test_probe_must_match_linker_build'),
     ('environment-bypass','.github/workflows/release.yml','environment: release','environment: unprotected',
      contracts.Scaffold,'test_publisher_requires_environment_and_all_builds'),
     ('oidc-on-build','.github/workflows/release.yml','permissions:\n      contents: read\n    steps:',

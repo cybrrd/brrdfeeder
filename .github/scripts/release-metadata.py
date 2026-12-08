@@ -124,6 +124,32 @@ def verify_host(directory):
     require(pin is not None and sha(directory/'brrdfeeder-release-arm64') == pin[1], 'host helper pin mismatch')
     regular(directory/'GO-LICENSE')
 
+HOST_ASSET = 'brrdfeeder-release-arm64'
+HOST_ORIGIN = ('revision', 'tag', 'workflow_ref', 'run_id', 'run_attempt')
+
+def host_predicate(ctx, build):
+    require(type(build) is int and 0 < build < 2**64, 'invalid helper build')
+    return {**{key: ctx[key] for key in HOST_ORIGIN},
+            'os': 'linux', 'architecture': 'arm64', 'build_seq': build}
+
+def measure_host(directory, linker_build, ctx):
+    host = directory/HOST_ASSET
+    regular(host)
+    with host.open('rb') as stream:
+        header = stream.read(64)
+    # ELF64, little-endian, EM_AARCH64. ELF OSABI alone cannot identify Linux.
+    require(len(header) == 64 and header[:6] == b'\x7fELF\x02\x01'
+            and int.from_bytes(header[18:20], 'little') == 183, 'not an AArch64 ELF')
+    info = json.loads(command('go', 'version', '-m', '-json', str(host)))
+    target = {setting['Key']: setting['Value'] for setting in info['Settings']}
+    require(target.get('GOOS') == 'linux' and target.get('GOARCH') == 'arm64',
+            'invalid helper Go target')
+    require(re.fullmatch(r'[1-9][0-9]{0,19}', linker_build), 'invalid linker build')
+    probe = subprocess.check_output([host, 'build-seq'], timeout=5)
+    require(probe == (linker_build+'\n').encode('ascii'), 'helper probe differs from linker build')
+    evidence = {'sha256': sha(host), 'predicate': host_predicate(ctx, int(linker_build))}
+    (directory/'measurement.json').write_text(json.dumps(evidence, sort_keys=True)+'\n')
+
 def main():
     mode = sys.argv[1]
     args = sys.argv[2:]
@@ -133,6 +159,9 @@ def main():
     if mode == 'context':
         require(not args, 'unexpected context arguments')
         print(json.dumps(context(dry_run)))
+    elif mode == 'measure-host':
+        require(len(args) == 2, 'measure-host requires artifact directory and linker build')
+        measure_host(Path(args[0]), args[1], context(dry_run))
     elif mode == 'create':
         require(len(args) == 2, 'create requires component and directory')
         component, directory = args[0], Path(args[1])

@@ -320,7 +320,10 @@ impl StatusSource {
         }
     }
 
-    pub fn with_capture_identity(mut self, identity: Option<Arc<crate::capture_identity::Identity>>) -> Self {
+    pub fn with_capture_identity(
+        mut self,
+        identity: Option<Arc<crate::capture_identity::Identity>>,
+    ) -> Self {
         self.capture_identity = identity;
         self
     }
@@ -335,17 +338,25 @@ impl StatusSource {
         let driver = hunter
             .and_then(|h| h.radios.iter().find(|r| r.device_alias == self.interface))
             .and_then(|r| r.driver_name.clone());
-        let selection = self.capture_identity.as_ref().map(|i| (*i.snapshot()).clone());
+        let selection = self
+            .capture_identity
+            .as_ref()
+            .map(|i| (*i.snapshot()).clone());
         let capture = if let Some(selection) = &selection {
-            selection.adapter.iter().map(|adapter| CaptureInterface {
-                interface: adapter.interface.clone(),
-                driver: Some(adapter.driver.clone()),
-                monitor_mode: (heartbeat.radio_status == RadioStatus::Up).then_some(true),
-                current_channel: hunter.map(|h| h.current_channel).filter(|c| *c != 0),
-            }).collect()
+            selection
+                .adapter
+                .iter()
+                .map(|adapter| CaptureInterface {
+                    interface: adapter.interface.clone(),
+                    driver: Some(adapter.driver.clone()),
+                    monitor_mode: (heartbeat.radio_status == RadioStatus::Up).then_some(true),
+                    current_channel: hunter.map(|h| h.current_channel).filter(|c| *c != 0),
+                })
+                .collect()
         } else {
             vec![CaptureInterface {
-                interface: self.interface.clone(), driver,
+                interface: self.interface.clone(),
+                driver,
                 monitor_mode: (heartbeat.radio_status == RadioStatus::Up).then_some(true),
                 current_channel: hunter.map(|h| h.current_channel).filter(|c| *c != 0),
             }]
@@ -953,22 +964,32 @@ mod tests {
         let tree = crate::capture_identity::tests::Tree::new();
         let identity = tree.identity(None);
         let source = source(PathBuf::new()).with_capture_identity(Some(identity.clone()));
-        let mut heartbeat = heartbeat(); heartbeat.radio_status = RadioStatus::Down;
+        let mut heartbeat = heartbeat();
+        heartbeat.radio_status = RadioStatus::Down;
         let before = serde_json::to_value(&heartbeat).unwrap();
         let absent = serde_json::to_value(source.snapshot(&heartbeat)).unwrap();
-        assert!(absent["inventory"]["capture"].as_array().unwrap().is_empty());
-        assert!(absent["inventory"]["capture_selection"]["reason"].as_str().unwrap().contains("Waiting"));
-        tree.add("wlxnew","1-1",9,0,"0e8d:7961","mt7921u");
+        assert!(absent["inventory"]["capture"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(absent["inventory"]["capture_selection"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Waiting"));
+        tree.add("wlxnew", "1-1", 9, 0, "0e8d:7961", "mt7921u");
         identity.prepare_with(|_| Ok(())).unwrap();
         let selected = serde_json::to_value(source.snapshot(&heartbeat)).unwrap();
-        assert_eq!(selected["inventory"]["capture"][0]["interface"],"wlxnew");
-        assert!(selected["inventory"]["capture"][0].get("monitor_mode").is_none());
-        assert_eq!(selected["heartbeat"],before); assert_eq!(absent["heartbeat"],before);
+        assert_eq!(selected["inventory"]["capture"][0]["interface"], "wlxnew");
+        assert!(selected["inventory"]["capture"][0]
+            .get("monitor_mode")
+            .is_none());
+        assert_eq!(selected["heartbeat"], before);
+        assert_eq!(absent["heartbeat"], before);
         let first = source.snapshot(&heartbeat).meaningful();
         identity.wait("Ambiguous USB Wi-Fi capture adapters".into());
-        assert_ne!(source.snapshot(&heartbeat).meaningful(),first);
+        assert_ne!(source.snapshot(&heartbeat).meaningful(), first);
         let refused = serde_json::to_value(source.snapshot(&heartbeat)).unwrap();
-        assert_eq!(refused["heartbeat"],before);
+        assert_eq!(refused["heartbeat"], before);
     }
 
     #[test]

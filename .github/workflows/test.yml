@@ -37,6 +37,9 @@ jobs:
         run: |
           python3 Component/aviary/release-system/tests/test_docs.py
           python3 Component/aviary/release-system/tests/mutate_docs.py
+      - name: Check engine formatting
+        working-directory: Component/aviary
+        run: cargo fmt --all -- --check
       - name: All offline contracts
         run: python3 Component/brrdfeeder/install/tests/run.py --group all --out "$RUNNER_TEMP/contracts"
         env:

@@ -57,7 +57,9 @@ fn repo_root() -> PathBuf {
 /// Every `.rs` file in the workspace (excluding build output and any archive).
 fn rust_sources(root: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
         for e in entries.flatten() {
             let p = e.path();
             let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
@@ -87,7 +89,10 @@ struct Req {
 fn load_reqs(root: &Path) -> Vec<Req> {
     let dir = root.join("requirements");
     let mut reqs = Vec::new();
-    for entry in fs::read_dir(&dir).expect("requirements/ must exist").flatten() {
+    for entry in fs::read_dir(&dir)
+        .expect("requirements/ must exist")
+        .flatten()
+    {
         let p = entry.path();
         let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if !(fname.starts_with("REQ-") && fname.ends_with(".yaml")) {
@@ -120,9 +125,17 @@ fn load_reqs(root: &Path) -> Vec<Req> {
         }
         assert!(!id.is_empty(), "{fname}: missing `id:`");
         assert!(!status.is_empty(), "{id}: missing `status:`");
-        reqs.push(Req { id, status, verify, blob: text.to_lowercase() });
+        reqs.push(Req {
+            id,
+            status,
+            verify,
+            blob: text.to_lowercase(),
+        });
     }
-    assert!(!reqs.is_empty(), "no REQ files found — the ledger cannot be empty");
+    assert!(
+        !reqs.is_empty(),
+        "no REQ files found — the ledger cannot be empty"
+    );
     reqs
 }
 
@@ -187,18 +200,26 @@ fn load_manifest(root: &Path) -> Manifest {
             };
             continue;
         }
-        let Some((k, v)) = t.split_once('=') else { continue };
+        let Some((k, v)) = t.split_once('=') else {
+            continue;
+        };
         let (k, v) = (k.trim(), v.trim().trim_matches('"'));
         match &current {
             Sect::CapStatus(cap) => {
-                caps.entry(cap.clone()).or_default().insert(k.to_string(), v.to_string());
+                caps.entry(cap.clone())
+                    .or_default()
+                    .insert(k.to_string(), v.to_string());
             }
             Sect::Debt => debt.push(k.to_string()),
             Sect::Other => {}
         }
     }
 
-    Manifest { profiles, caps, debt }
+    Manifest {
+        profiles,
+        caps,
+        debt,
+    }
 }
 
 /// RULE 0 — the gate must actually be checking something.
@@ -258,7 +279,9 @@ fn bound_requirements_name_artifacts_that_exist() {
                     .take_while(|c| c.is_alphanumeric() || *c == '_')
                     .collect();
                 if tail.len() > 3
-                    && tail.chars().all(|c| c.is_lowercase() || c.is_numeric() || c == '_')
+                    && tail
+                        .chars()
+                        .all(|c| c.is_lowercase() || c.is_numeric() || c == '_')
                 {
                     if corpus.contains(&format!("fn {tail}(")) {
                         satisfied += 1;
@@ -279,7 +302,10 @@ fn bound_requirements_name_artifacts_that_exist() {
                 if root.join(tok).exists() {
                     satisfied += 1;
                 } else {
-                    failures.push(format!("{}: cites file `{}` which does not exist", req.id, tok));
+                    failures.push(format!(
+                        "{}: cites file `{}` which does not exist",
+                        req.id, tok
+                    ));
                 }
             }
         }

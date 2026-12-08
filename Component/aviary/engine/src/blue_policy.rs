@@ -213,7 +213,10 @@ pub fn process_blue(
     keyring: &[[u8; 32]],
 ) -> ProcessOutcome {
     let Some(running_build_seq) = running_build_seq else {
-        return ProcessOutcome { verdict: Verdict::RejectedRunningIdentityUnverified, policy: None };
+        return ProcessOutcome {
+            verdict: Verdict::RejectedRunningIdentityUnverified,
+            policy: None,
+        };
     };
     match parse(raw) {
         Ok(p) => {
@@ -230,9 +233,15 @@ pub fn process_blue(
                 floor_seq,
                 keyring,
             );
-            ProcessOutcome { verdict, policy: Some(p) }
+            ProcessOutcome {
+                verdict,
+                policy: Some(p),
+            }
         }
-        Err(_) => ProcessOutcome { verdict: Verdict::RejectedMalformed, policy: None },
+        Err(_) => ProcessOutcome {
+            verdict: Verdict::RejectedMalformed,
+            policy: None,
+        },
     }
 }
 
@@ -254,10 +263,19 @@ pub fn pending_update_path(state_path: &Path) -> std::path::PathBuf {
 pub fn write_pending_update(state_path: &Path, raw_blue: &[u8]) -> std::io::Result<()> {
     let path = pending_update_path(state_path);
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let tmp = dir.join(format!(".pending_update.{}.{}.tmp", std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
+    let tmp = dir.join(format!(
+        ".pending_update.{}.{}.tmp",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
     {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
         f.write_all(raw_blue)?;
         f.sync_all()?;
     }
@@ -286,7 +304,11 @@ pub fn reconcile_pending_update(
 ) -> Option<u64> {
     // D44: restart is not health. The host owns watermark advancement while a
     // durable transaction is being evaluated, including after a power loss.
-    if state_path.parent()?.join("update_transaction.json").exists() {
+    if state_path
+        .parent()?
+        .join("update_transaction.json")
+        .exists()
+    {
         return None;
     }
     let running_build_seq = running_build_seq?;
@@ -349,7 +371,10 @@ fn verify_blue_bytes(raw: &[u8], keyring: &[[u8; 32]]) -> i32 {
         return 3;
     }
     if verify_with(&p, keyring) {
-        println!("verify-blue: OK node={} target={} build_seq={}", p.node_id, p.target_image, p.target_build_seq);
+        println!(
+            "verify-blue: OK node={} target={} build_seq={}",
+            p.node_id, p.target_image, p.target_build_seq
+        );
         0
     } else {
         eprintln!("verify-blue: SIGNATURE INVALID against pinned key");
@@ -405,10 +430,9 @@ mod tests {
     fn test_golden_vector_verifies() {
         let p = golden();
         let sig_arr: [u8; 64] = hex::decode(&p.sig).unwrap().try_into().unwrap();
-        let vk = VerifyingKey::from_bytes(
-            &hex::decode(GOLDEN_PUBKEY_HEX).unwrap().try_into().unwrap(),
-        )
-        .unwrap();
+        let vk =
+            VerifyingKey::from_bytes(&hex::decode(GOLDEN_PUBKEY_HEX).unwrap().try_into().unwrap())
+                .unwrap();
         assert!(vk
             .verify_strict(&p.canonical_bytes(), &Signature::from_bytes(&sig_arr))
             .is_ok());
@@ -442,7 +466,13 @@ mod tests {
     fn test_replay_rejected() {
         // last_applied at/after this policy's issued time → replay.
         assert_eq!(
-            check(&golden(), "bf-00000001", 1781799000000, 0, &golden_keyring()),
+            check(
+                &golden(),
+                "bf-00000001",
+                1781799000000,
+                0,
+                &golden_keyring()
+            ),
             Verdict::RejectedReplay
         );
     }
@@ -498,10 +528,15 @@ mod tests {
         let path = std::env::temp_dir().join("bp_state_roundtrip.json");
         let _ = std::fs::remove_file(&path);
         assert_eq!(PolicyState::load(&path).last_applied_build_seq, 0); // absent → zero
-        let s = PolicyState { last_applied_unix_ms: 1781799000000, last_applied_build_seq: 1042 };
+        let s = PolicyState {
+            last_applied_unix_ms: 1781799000000,
+            last_applied_build_seq: 1042,
+        };
         s.save(&path).unwrap();
         // no leftover temp file after the atomic rename
-        assert!(!std::env::temp_dir().join(".bp_state_roundtrip.json.tmp").exists());
+        assert!(!std::env::temp_dir()
+            .join(".bp_state_roundtrip.json.tmp")
+            .exists());
         let back = PolicyState::load(&path);
         assert_eq!(back.last_applied_unix_ms, 1781799000000);
         assert_eq!(back.last_applied_build_seq, 1042);
@@ -543,10 +578,16 @@ mod tests {
             policy.sig = hex::encode(key.sign(&policy.canonical_bytes()).to_bytes());
             let bytes = serde_json::to_vec(&policy).unwrap();
             let state = PolicyState::default();
-            assert_eq!(process_blue(&bytes, &policy.node_id, &state, Some(0), &keyring).verdict, Verdict::Verified);
+            assert_eq!(
+                process_blue(&bytes, &policy.node_id, &state, Some(0), &keyring).verdict,
+                Verdict::Verified
+            );
             let refused = process_blue(&bytes, &policy.node_id, &state, None, &keyring);
             assert_eq!(refused.verdict, Verdict::RejectedRunningIdentityUnverified);
-            assert!(refused.policy.is_none(), "refused policy must not reach draft writer");
+            assert!(
+                refused.policy.is_none(),
+                "refused policy must not reach draft writer"
+            );
         }
     }
 
@@ -555,13 +596,29 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("d26-unknown-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("policy_state.json");
-        PolicyState { last_applied_unix_ms: 7, last_applied_build_seq: 41 }.save(&state).unwrap();
+        PolicyState {
+            last_applied_unix_ms: 7,
+            last_applied_build_seq: 41,
+        }
+        .save(&state)
+        .unwrap();
         let before = std::fs::read(&state).unwrap();
         let bytes = serde_json::to_vec(&golden()).unwrap();
         write_pending_update(&state, &bytes).unwrap();
-        assert_eq!(reconcile_pending_update(&state, None, "bf-00000001", &golden_keyring()), None);
-        assert_eq!(std::fs::read(&state).unwrap(), before, "unverified boot advanced watermark");
-        assert_eq!(std::fs::read(pending_update_path(&state)).unwrap(), bytes, "unverified boot consumed draft");
+        assert_eq!(
+            reconcile_pending_update(&state, None, "bf-00000001", &golden_keyring()),
+            None
+        );
+        assert_eq!(
+            std::fs::read(&state).unwrap(),
+            before,
+            "unverified boot advanced watermark"
+        );
+        assert_eq!(
+            std::fs::read(pending_update_path(&state)).unwrap(),
+            bytes,
+            "unverified boot consumed draft"
+        );
         std::fs::remove_file(pending_update_path(&state)).unwrap();
         std::fs::remove_file(&state).unwrap();
         std::fs::remove_dir(dir).unwrap();
@@ -569,7 +626,13 @@ mod tests {
 
     #[test]
     fn test_process_blue_malformed() {
-        let out = process_blue(b"}{bad", "x", &PolicyState::default(), Some(0), &golden_keyring());
+        let out = process_blue(
+            b"}{bad",
+            "x",
+            &PolicyState::default(),
+            Some(0),
+            &golden_keyring(),
+        );
         assert_eq!(out.verdict, Verdict::RejectedMalformed);
         assert!(out.policy.is_none());
     }
@@ -577,7 +640,10 @@ mod tests {
     #[test]
     fn test_process_blue_replay_via_persisted_state() {
         let bytes = serde_json::to_vec(&golden()).unwrap();
-        let st = PolicyState { last_applied_unix_ms: 1781799000000, last_applied_build_seq: 0 };
+        let st = PolicyState {
+            last_applied_unix_ms: 1781799000000,
+            last_applied_build_seq: 0,
+        };
         let out = process_blue(&bytes, "bf-00000001", &st, Some(0), &golden_keyring());
         assert_eq!(out.verdict, Verdict::RejectedReplay);
     }
@@ -620,8 +686,7 @@ mod tests {
         write_pending_update(&state, &bytes).unwrap();
         assert!(pending_update_path(&state).exists());
         // running == target (1042): we ARE the applied build → reconcile + advance.
-        let seq =
-            reconcile_pending_update(&state, Some(1042), "bf-00000001", &golden_keyring());
+        let seq = reconcile_pending_update(&state, Some(1042), "bf-00000001", &golden_keyring());
         assert_eq!(seq, Some(1042));
         let st = PolicyState::load(&state);
         assert_eq!(st.last_applied_build_seq, 1042);
@@ -632,15 +697,26 @@ mod tests {
 
     #[test]
     fn d44_host_health_gate_owns_reconcile_and_mailbox() {
-        let dir = std::env::temp_dir().join(format!("d44-blue-{}",std::process::id()));
+        let dir = std::env::temp_dir().join(format!("d44-blue-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("policy_state.json");
         let raw = serde_json::to_vec(&golden()).unwrap();
         write_pending_update(&state, &raw).unwrap();
-        assert_eq!(write_pending_update(&state, b"replacement").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            write_pending_update(&state, b"replacement")
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
         std::fs::write(dir.join("update_transaction.json"), br#"{"active":true}"#).unwrap();
-        assert_eq!(reconcile_pending_update(&state, Some(1042), "bf-00000001", &golden_keyring()), None);
-        assert!(!state.exists(), "startup advanced watermark before host health gate");
+        assert_eq!(
+            reconcile_pending_update(&state, Some(1042), "bf-00000001", &golden_keyring()),
+            None
+        );
+        assert!(
+            !state.exists(),
+            "startup advanced watermark before host health gate"
+        );
         assert_eq!(std::fs::read(pending_update_path(&state)).unwrap(), raw);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -653,8 +729,7 @@ mod tests {
         let bytes = serde_json::to_vec(&golden()).unwrap();
         write_pending_update(&state, &bytes).unwrap();
         // running != target → not yet applied → leave the draft for the host updater.
-        let seq =
-            reconcile_pending_update(&state, Some(41), "bf-00000001", &golden_keyring());
+        let seq = reconcile_pending_update(&state, Some(41), "bf-00000001", &golden_keyring());
         assert_eq!(seq, None);
         assert!(pending_update_path(&state).exists());
         let _ = std::fs::remove_file(pending_update_path(&state));

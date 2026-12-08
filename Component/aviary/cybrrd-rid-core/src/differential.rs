@@ -167,10 +167,12 @@ fn legacy_fields(mut pack: RidPack) -> RidPack {
 // contract ONLY in the oracle projection, never in production. Wave E tests
 // independently prove that real publication now retains those observations.
 fn legacy_publication(result: Result<RidPack, ParseError>) -> Result<RidPack, ParseError> {
-    result.and_then(|pack| if pack.drone_pos.is_none() {
-        Err(ParseError::NoLocation)
-    } else {
-        Ok(legacy_fields(pack))
+    result.and_then(|pack| {
+        if pack.drone_pos.is_none() {
+            Err(ParseError::NoLocation)
+        } else {
+            Ok(legacy_fields(pack))
+        }
     })
 }
 
@@ -192,7 +194,12 @@ fn check(label: &str, bytes: &[u8], cases: &mut Counts) {
     } else {
         Err(ParseError::BadMessageSize)
     };
-    identical(label, bytes, single, decode_single_message(bytes).map(legacy_fields));
+    identical(
+        label,
+        bytes,
+        single,
+        decode_single_message(bytes).map(legacy_fields),
+    );
     cases.inputs += 1;
     cases.comparisons += 3;
 

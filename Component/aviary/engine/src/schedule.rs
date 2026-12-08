@@ -773,8 +773,7 @@ mod tests {
         assert_eq!(plan.deduped_channels, vec![11]);
         assert!(plan.refused_channels.is_empty());
 
-        let yaml: HunterYaml =
-            serde_saphyr::from_str("channel_set: [6, 52, 166, 149]").unwrap();
+        let yaml: HunterYaml = serde_saphyr::from_str("channel_set: [6, 52, 166, 149]").unwrap();
         let plan = HunterPlan::from_yaml(&yaml);
         assert!(plan.deduped_channels.is_empty());
         assert_eq!(plan.channel_set, vec![6, 149]);

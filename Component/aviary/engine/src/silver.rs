@@ -392,14 +392,20 @@ mod tests {
             ("live", Some(fix(now())), PositionState::Current),
             ("stale", Some(fix(now() - 3_600_000)), PositionState::Stale),
             ("no_fix", None, PositionState::NoFix),
-            ("unplugged", Some(fix(now())), PositionState::SensorUnavailable),
+            (
+                "unplugged",
+                Some(fix(now())),
+                PositionState::SensorUnavailable,
+            ),
             ("absent", None, PositionState::NoFix),
             ("recovering", Some(fix(now())), PositionState::Current),
         ] {
             let mut sample_health = (**health.load()).clone();
             sample_health.state = if matches!(name, "unplugged" | "absent") {
                 SensorState::Failed
-            } else { SensorState::Healthy };
+            } else {
+                SensorState::Healthy
+            };
             health.store(Arc::new(sample_health));
             latest.store(Arc::new(sample));
             let radio = RadioState::new();

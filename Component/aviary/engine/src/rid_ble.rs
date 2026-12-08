@@ -39,10 +39,19 @@ impl LongRange {
         }
     }
     fn publish(self) {
-        LONG_RANGE.store(match self { Self::NotYetObserved => 0, Self::Observed => 1, Self::Unavailable => 2 }, std::sync::atomic::Ordering::Relaxed);
+        LONG_RANGE.store(
+            match self {
+                Self::NotYetObserved => 0,
+                Self::Observed => 1,
+                Self::Unavailable => 2,
+            },
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
     fn observe(&mut self, meta: BleMeta) {
-        if meta.phy == BlePhy::LeCoded { *self = Self::Observed; }
+        if meta.phy == BlePhy::LeCoded {
+            *self = Self::Observed;
+        }
     }
 }
 
@@ -390,7 +399,11 @@ fn transition(
 // BlueZ monitor/bt.h: scan type 0 = passive, duplicate filtering OFF.
 // Parameters use 0x0060 (60 ms) interval/window, public own address, no filter.
 trait ScanCommands {
-    fn scan_command(&self, opcode: u16, params: &[u8]) -> impl Future<Output = io::Result<Vec<u8>>> + Send;
+    fn scan_command(
+        &self,
+        opcode: u16,
+        params: &[u8],
+    ) -> impl Future<Output = io::Result<Vec<u8>>> + Send;
 }
 impl ScanCommands for HciSocket {
     async fn scan_command(&self, opcode: u16, params: &[u8]) -> io::Result<Vec<u8>> {
@@ -400,9 +413,18 @@ impl ScanCommands for HciSocket {
 
 // Feature bits choose commands, never prove reception. A controller that refuses
 // extended setup still gets the unchanged passive legacy scan parameters.
-async fn configure_scan(socket: &impl ScanCommands, extended: bool, coded: bool) -> io::Result<(bool, LongRange)> {
+async fn configure_scan(
+    socket: &impl ScanCommands,
+    extended: bool,
+    coded: bool,
+) -> io::Result<(bool, LongRange)> {
     async fn start(socket: &impl ScanCommands, extended: bool, coded: bool) -> io::Result<()> {
-        socket.scan_command(0x2001, &[2, if extended { 0x10 } else { 0 }, 0, 0, 0, 0, 0, 0]).await?;
+        socket
+            .scan_command(
+                0x2001,
+                &[2, if extended { 0x10 } else { 0 }, 0, 0, 0, 0, 0, 0],
+            )
+            .await?;
         let (opcode, params) = scan_parameters(extended, coded);
         socket.scan_command(opcode, &params).await?;
         let (opcode, params) = scan_enable(extended, true);
@@ -413,7 +435,9 @@ async fn configure_scan(socket: &impl ScanCommands, extended: bool, coded: bool)
         match start(socket, true, coded).await {
             Ok(()) => return Ok((true, LongRange::NotYetObserved)),
             Err(error) => {
-                eprintln!("[rid_ble] extended scan unavailable ({error}); continuing with legacy scan");
+                eprintln!(
+                    "[rid_ble] extended scan unavailable ({error}); continuing with legacy scan"
+                );
                 let (opcode, params) = scan_enable(true, false);
                 let _ = socket.scan_command(opcode, &params).await;
             }
@@ -445,7 +469,11 @@ fn scan_enable(extended: bool, enabled: bool) -> (u16, Vec<u8>) {
 }
 
 #[derive(Clone, Copy)]
-enum SidPresence { Absent, Required, Optional }
+enum SidPresence {
+    Absent,
+    Required,
+    Optional,
+}
 
 // Core v5.4, Vol 4 Part E 7.7.65.13/Table 7.1: legacy event encodings.
 // Vol 6 Part B 2.3.1.5/Table 2.4: primary-only address, ADI and data presence.
@@ -462,22 +490,22 @@ type ReportRule = (u16, bool, SidPresence, bool, bool, u8, u8);
 const REPORT_RULES: [ReportRule; 16] = {
     use SidPresence::{Absent, Optional, Required};
     [
-        (0x10, false, Absent,   false, false, 31, 0b001),
-        (0x12, false, Absent,   false, false, 31, 0b001),
-        (0x13, false, Absent,   false, false, 31, 0b001),
-        (0x15, false, Absent,   false, false,  0, 0b001),
-        (0x1a, false, Absent,   false, false, 31, 0b001),
-        (0x1b, false, Absent,   false, false, 31, 0b001),
-        (0x00, false, Absent,   false, false,  0, 0b001),
-        (0x04, false, Absent,   false, false,  0, 0b001),
-        (0x00, true,  Required, true,  true, 229, 0b111),
-        (0x04, true,  Required, true,  true, 229, 0b111),
-        (0x01, true,  Required, false, false,229, 0b011),
-        (0x05, true,  Required, false, false,229, 0b011),
-        (0x02, true,  Required, false, false,  0, 0b001),
-        (0x06, true,  Required, false, false,  0, 0b001),
-        (0x0a, true,  Optional, false, false,229, 0b111),
-        (0x0e, true,  Optional, false, false,229, 0b111),
+        (0x10, false, Absent, false, false, 31, 0b001),
+        (0x12, false, Absent, false, false, 31, 0b001),
+        (0x13, false, Absent, false, false, 31, 0b001),
+        (0x15, false, Absent, false, false, 0, 0b001),
+        (0x1a, false, Absent, false, false, 31, 0b001),
+        (0x1b, false, Absent, false, false, 31, 0b001),
+        (0x00, false, Absent, false, false, 0, 0b001),
+        (0x04, false, Absent, false, false, 0, 0b001),
+        (0x00, true, Required, true, true, 229, 0b111),
+        (0x04, true, Required, true, true, 229, 0b111),
+        (0x01, true, Required, false, false, 229, 0b011),
+        (0x05, true, Required, false, false, 229, 0b011),
+        (0x02, true, Required, false, false, 0, 0b001),
+        (0x06, true, Required, false, false, 0, 0b001),
+        (0x0a, true, Optional, false, false, 229, 0b111),
+        (0x0e, true, Optional, false, false, 229, 0b111),
     ]
 };
 
@@ -488,19 +516,26 @@ fn valid_extended_metadata(h: &[u8]) -> bool {
     let flags = u16::from_le_bytes([h[0], h[1]]);
     let interval = u16::from_le_bytes([h[14], h[15]]);
     let power_valid = |byte: u8| byte == 0x7f || (-127..=20).contains(&(byte as i8));
-    if flags & !0x7f != 0 || !matches!(h[2], 0..=3 | 0xff)
-        || !matches!(h[9], 1 | 3) || !matches!(h[10], 0..=3)
+    if flags & !0x7f != 0
+        || !matches!(h[2], 0..=3 | 0xff)
+        || !matches!(h[9], 1 | 3)
+        || !matches!(h[10], 0..=3)
         || !matches!(h[11], 0..=0x0f | 0xff)
-        || !power_valid(h[12]) || !power_valid(h[13])
+        || !power_valid(h[12])
+        || !power_valid(h[13])
         || (interval != 0 && interval < 6)
         || (flags & 4 != 0 && !matches!(h[16], 0..=3 | 0xfe))
         || (flags & 0x10 != 0 && h[9] != 1)
     {
         return false;
     }
-    let Some(&(_, _, sid, anonymous, periodic, max_data, statuses)) = REPORT_RULES.iter()
-        .find(|&&(properties, secondary, ..)| properties == flags & 0x1f && secondary == (h[10] != 0))
-    else { return false; };
+    let Some(&(_, _, sid, anonymous, periodic, max_data, statuses)) =
+        REPORT_RULES.iter().find(|&&(properties, secondary, ..)| {
+            properties == flags & 0x1f && secondary == (h[10] != 0)
+        })
+    else {
+        return false;
+    };
     let sid_valid = match sid {
         SidPresence::Absent => h[11] == 0xff,
         SidPresence::Required => h[11] <= 0x0f,
@@ -509,7 +544,9 @@ fn valid_extended_metadata(h: &[u8]) -> bool {
     // Vol 6 Part B 4.4.2.12 requires identified, non-anonymous announcements.
     // Directed announcements ARE allowed: Table 2.5 includes SyncInfo in both
     // nonconnectable/nonscannable rows; Vol 4 Part E 7.8.61 does not forbid them.
-    sid_valid && (anonymous || h[2] != 0xff) && h[23] <= max_data
+    sid_valid
+        && (anonymous || h[2] != 0xff)
+        && h[23] <= max_data
         && statuses & (1 << ((flags >> 5) & 3)) != 0
         && (interval == 0 || (periodic && h[2] != 0xff))
 }
@@ -568,7 +605,10 @@ fn advertising_reports(packet: &[u8]) -> io::Result<(usize, Vec<Advertisement>, 
                     phy: if coded { BlePhy::LeCoded } else { BlePhy::Le1M },
                     extended: !legacy,
                 },
-                valid && flags & 0x6f == 0 && h[2] <= 1 && ((legacy && h[9] == 1) || (!legacy && coded)),
+                valid
+                    && flags & 0x6f == 0
+                    && h[2] <= 1
+                    && ((legacy && h[9] == 1) || (!legacy && coded)),
             )
         };
         if eligible && rssi != 127 {
@@ -727,7 +767,10 @@ fn select_adapter_with(
             format!(
                 "hci{} {}",
                 controller.index,
-                controller.usb_id.as_deref().unwrap_or("unknown USB identity")
+                controller
+                    .usb_id
+                    .as_deref()
+                    .unwrap_or("unknown USB identity")
             )
         })
         .collect();
@@ -1032,8 +1075,16 @@ mod bluetooth_diagnostics_tests {
     }
 
     fn extended_event(headers: &[[u8; 24]]) -> Vec<u8> {
-        let mut event = vec![4, 0x3e, (2 + headers.len() * 24) as u8, 0x0d, headers.len() as u8];
-        for h in headers { event.extend(h); }
+        let mut event = vec![
+            4,
+            0x3e,
+            (2 + headers.len() * 24) as u8,
+            0x0d,
+            headers.len() as u8,
+        ];
+        for h in headers {
+            event.extend(h);
+        }
         event
     }
 
@@ -1041,8 +1092,10 @@ mod bluetooth_diagnostics_tests {
     fn coded_evidence_rejects_malformed_metadata() {
         let good = extended_header();
         let mut reproducer = good;
-        reproducer[0] = 0xff; reproducer[1] = 0xff;
-        reproducer[2] = 0xff; reproducer[9] = 0xff;
+        reproducer[0] = 0xff;
+        reproducer[1] = 0xff;
+        reproducer[2] = 0xff;
+        reproducer[9] = 0xff;
         let mut cases = vec![("complete malformed reproducer", reproducer)];
         for (name, index, byte) in [
             ("reserved event bit 7", 0, 0x80),
@@ -1061,10 +1114,18 @@ mod bluetooth_diagnostics_tests {
             ("invalid RSSI", 13, 0x80),
             ("reserved periodic interval", 14, 1),
         ] {
-            let mut h = good; h[index] = byte; cases.push((name, h));
+            let mut h = good;
+            h[index] = byte;
+            cases.push((name, h));
         }
-        for (name, secondary) in [("reserved secondary", 0xff), ("unnegotiated secondary coding selection", 4)] {
-            let mut h = good; h[9] = 3; h[10] = secondary; cases.push((name, h));
+        for (name, secondary) in [
+            ("reserved secondary", 0xff),
+            ("unnegotiated secondary coding selection", 4),
+        ] {
+            let mut h = good;
+            h[9] = 3;
+            h[10] = secondary;
+            cases.push((name, h));
         }
         for (name, flags, address, secondary) in [
             ("legacy with Coded primary", 0x10, 0, 0),
@@ -1078,22 +1139,37 @@ mod bluetooth_diagnostics_tests {
             ("scannable primary-only", 2, 0, 0),
             ("fragmented primary-only", 0x20, 0, 0),
         ] {
-            let mut h = good; h[0] = flags; h[2] = address; h[9] = 3; h[10] = secondary;
-            if secondary == 0 { h[11] = 0xff; }
+            let mut h = good;
+            h[0] = flags;
+            h[2] = address;
+            h[9] = 3;
+            h[10] = secondary;
+            if secondary == 0 {
+                h[11] = 0xff;
+            }
             cases.push((name, h));
         }
-        let mut directed = good; directed[0] = 4; directed[16] = 0xff;
+        let mut directed = good;
+        directed[0] = 4;
+        directed[16] = 0xff;
         cases.push(("reserved direct address type", directed));
-        let mut periodic = good; periodic[0] = 1; periodic[14] = 6;
+        let mut periodic = good;
+        periodic[0] = 1;
+        periodic[14] = 6;
         cases.push(("connectable periodic", periodic));
-        let mut no_sid_periodic = good; no_sid_periodic[11] = 0xff; no_sid_periodic[14] = 6;
+        let mut no_sid_periodic = good;
+        no_sid_periodic[11] = 0xff;
+        no_sid_periodic[14] = 6;
         cases.push(("periodic without SID", no_sid_periodic));
         // Every fixture retains consistent HCI lengths and a Coded byte.
         for (name, h) in &cases {
             let (count, ads, observed) = advertising_reports(&extended_event(&[*h])).unwrap();
             assert_eq!(count, 1, "{name}");
             assert!(!observed, "malformed metadata proved Coded: {name}");
-            assert!(ads.is_empty(), "malformed metadata entered RID decode: {name}");
+            assert!(
+                ads.is_empty(),
+                "malformed metadata entered RID decode: {name}"
+            );
         }
         println!("{} malformed metadata controls", cases.len());
     }
@@ -1104,29 +1180,48 @@ mod bluetooth_diagnostics_tests {
         let mut cases = vec![];
         for address in [0, 1, 2, 3, 0xff] {
             for (primary, secondary) in [(1, 3), (3, 1), (3, 2), (3, 3)] {
-                let mut h = good; h[2] = address; h[9] = primary; h[10] = secondary;
+                let mut h = good;
+                h[2] = address;
+                h[9] = primary;
+                h[10] = secondary;
                 cases.push(h);
             }
         }
         for flags in [1, 2, 4, 5, 6, 0x0a, 0x0e, 0x20, 0x40] {
-            let mut h = good; h[0] = flags; cases.push(h);
+            let mut h = good;
+            h[0] = flags;
+            cases.push(h);
         }
-        let mut primary_only = good; primary_only[9] = 3; primary_only[10] = 0; primary_only[11] = 0xff;
+        let mut primary_only = good;
+        primary_only[9] = 3;
+        primary_only[10] = 0;
+        primary_only[11] = 0xff;
         cases.push(primary_only);
-        let mut anonymous_directed = good; anonymous_directed[0] = 4; anonymous_directed[2] = 0xff;
+        let mut anonymous_directed = good;
+        anonymous_directed[0] = 4;
+        anonymous_directed[2] = 0xff;
         cases.push(anonymous_directed);
-        let mut periodic = good; periodic[14] = 6; cases.push(periodic);
+        let mut periodic = good;
+        periodic[14] = 6;
+        cases.push(periodic);
         for h in &cases {
             let (_, ads, observed) = advertising_reports(&extended_event(&[*h])).unwrap();
             assert!(observed, "valid Coded metadata refused: {h:?}");
             assert!(ads.is_empty()); // no RSSI, no RID, still reception evidence
         }
         for flags in [0x10, 0x12, 0x13, 0x15, 0x1a, 0x1b] {
-            let mut h = good; h[0] = flags; h[10] = 0; h[11] = 0xff;
+            let mut h = good;
+            h[0] = flags;
+            h[10] = 0;
+            h[11] = 0xff;
             assert!(!advertising_reports(&extended_event(&[h])).unwrap().2);
         }
         for secondary in [0, 1, 2] {
-            let mut h = good; h[10] = secondary; if secondary == 0 { h[11] = 0xff; }
+            let mut h = good;
+            h[10] = secondary;
+            if secondary == 0 {
+                h[11] = 0xff;
+            }
             assert!(!advertising_reports(&extended_event(&[h])).unwrap().2);
         }
         println!("{} valid Coded and 9 non-Coded controls", cases.len());
@@ -1135,81 +1230,147 @@ mod bluetooth_diagnostics_tests {
     #[test]
     fn coded_evidence_mixed_reports_are_independent() {
         let good = extended_header();
-        let mut bad = good; bad[1] = 0x80;
-        let mut one_m = good; one_m[10] = 1;
+        let mut bad = good;
+        bad[1] = 0x80;
+        let mut one_m = good;
+        one_m[10] = 1;
         for headers in [[bad, good], [good, bad]] {
             let (count, _, observed) = advertising_reports(&extended_event(&headers)).unwrap();
-            assert_eq!(count, 2); assert!(observed);
+            assert_eq!(count, 2);
+            assert!(observed);
         }
         for headers in [[bad, one_m], [one_m, bad]] {
             assert!(!advertising_reports(&extended_event(&headers)).unwrap().2);
         }
         // A malformed report cannot enter the secondary promotion path via ads.
         bad[13] = (-40i8) as u8;
-        let mut eligible = good; eligible[13] = (-40i8) as u8;
+        let mut eligible = good;
+        eligible[13] = (-40i8) as u8;
         for headers in [[bad, eligible], [eligible, bad]] {
             let (_, ads, observed) = advertising_reports(&extended_event(&headers)).unwrap();
-            assert!(observed); assert_eq!(ads.len(), 1);
+            assert!(observed);
+            assert_eq!(ads.len(), 1);
             assert_eq!(ads[0].meta.phy, BlePhy::LeCoded);
         }
     }
 
-    struct Fake { fail: Option<u16>, calls: Mutex<Vec<(u16, Vec<u8>)>> }
+    struct Fake {
+        fail: Option<u16>,
+        calls: Mutex<Vec<(u16, Vec<u8>)>>,
+    }
     impl ScanCommands for Fake {
         async fn scan_command(&self, op: u16, bytes: &[u8]) -> io::Result<Vec<u8>> {
             self.calls.lock().unwrap().push((op, bytes.to_vec()));
-            if self.fail == Some(op) { Err(io::Error::other("controller refused")) } else { Ok(vec![0]) }
+            if self.fail == Some(op) {
+                Err(io::Error::other("controller refused"))
+            } else {
+                Ok(vec![0])
+            }
         }
     }
     #[tokio::test]
     async fn extended_refusals_continue_legacy_capture() {
         for fail in [None, Some(0x2041), Some(0x2042)] {
-            let socket = Fake { fail, calls: Mutex::new(Vec::new()) };
+            let socket = Fake {
+                fail,
+                calls: Mutex::new(Vec::new()),
+            };
             let (extended, range) = configure_scan(&socket, true, true).await.unwrap();
             assert_eq!(extended, fail.is_none());
-            assert_eq!(range, if extended { LongRange::NotYetObserved } else { LongRange::Unavailable });
+            assert_eq!(
+                range,
+                if extended {
+                    LongRange::NotYetObserved
+                } else {
+                    LongRange::Unavailable
+                }
+            );
             let calls = socket.calls.lock().unwrap();
-            let expected = if extended { scan_enable(true,true) } else { scan_enable(false,true) };
+            let expected = if extended {
+                scan_enable(true, true)
+            } else {
+                scan_enable(false, true)
+            };
             assert_eq!(calls.last(), Some(&expected));
-            if !extended { assert!(calls.contains(&scan_parameters(false,false))); }
+            if !extended {
+                assert!(calls.contains(&scan_parameters(false, false)));
+            }
         }
         // Misleading Coded feature bit without extended support still captures.
-        let socket = Fake { fail: None, calls: Mutex::new(Vec::new()) };
-        assert_eq!(configure_scan(&socket, false, true).await.unwrap(), (false, LongRange::Unavailable));
-        assert_eq!(socket.calls.lock().unwrap().last(), Some(&scan_enable(false,true)));
+        let socket = Fake {
+            fail: None,
+            calls: Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            configure_scan(&socket, false, true).await.unwrap(),
+            (false, LongRange::Unavailable)
+        );
+        assert_eq!(
+            socket.calls.lock().unwrap().last(),
+            Some(&scan_enable(false, true))
+        );
         // Loss of the controller is still a real error if legacy also fails.
-        let socket = Fake { fail: Some(0x2001), calls: Mutex::new(Vec::new()) };
+        let socket = Fake {
+            fail: Some(0x2001),
+            calls: Mutex::new(Vec::new()),
+        };
         assert!(configure_scan(&socket, true, true).await.is_err());
     }
     #[test]
     fn long_range_requires_reports_and_resets() {
         let mut range = LongRange::default();
         assert_eq!(range, LongRange::NotYetObserved);
-        range.observe(BleMeta { phy: BlePhy::Le1M, extended: false });
+        range.observe(BleMeta {
+            phy: BlePhy::Le1M,
+            extended: false,
+        });
         assert_eq!(range, LongRange::NotYetObserved);
-        range.observe(BleMeta { phy: BlePhy::Le1M, extended: true });
+        range.observe(BleMeta {
+            phy: BlePhy::Le1M,
+            extended: true,
+        });
         assert_eq!(range, LongRange::NotYetObserved);
         range = LongRange::default();
-        range.observe(BleMeta { phy: BlePhy::LeCoded, extended: false });
+        range.observe(BleMeta {
+            phy: BlePhy::LeCoded,
+            extended: false,
+        });
         assert_eq!(range, LongRange::Observed);
         range = LongRange::Unavailable;
-        range.observe(BleMeta { phy: BlePhy::Le1M, extended: false });
+        range.observe(BleMeta {
+            phy: BlePhy::Le1M,
+            extended: false,
+        });
         assert_eq!(range, LongRange::Unavailable);
         let inventory = crate::status::BleInventory::default();
-        assert_eq!(serde_json::to_value(inventory).unwrap()["long_range"], "not_yet_observed");
+        assert_eq!(
+            serde_json::to_value(inventory).unwrap()["long_range"],
+            "not_yet_observed"
+        );
         let mut ext = vec![4, 0x3e, 27, 0x0d, 1];
-        let mut h = [0u8;24]; h[9]=1; h[10]=1; h[13]=200; h[23]=1;
-        ext.extend(h); ext.push(0);
+        let mut h = [0u8; 24];
+        h[9] = 1;
+        h[10] = 1;
+        h[13] = 200;
+        h[23] = 1;
+        ext.extend(h);
+        ext.push(0);
         let (_, ads, observed) = advertising_reports(&ext).unwrap();
-        assert!(!observed); assert!(ads.is_empty()); // extended 1M never proves long range
-        for (primary,secondary) in [(1,3),(3,1)] {
-            ext[14]=primary; ext[15]=secondary;
+        assert!(!observed);
+        assert!(ads.is_empty()); // extended 1M never proves long range
+        for (primary, secondary) in [(1, 3), (3, 1)] {
+            ext[14] = primary;
+            ext[15] = secondary;
             assert!(advertising_reports(&ext).unwrap().2);
         }
         let empty = [4, 0x3e, 2, 0x0d, 0];
         assert!(!advertising_reports(&empty).unwrap().2);
-        assert!(advertising_reports(&ext[..ext.len()-1]).is_err());
-        let sensor = RidBle(RidBleYaml::absent(), Arc::new(arc_swap::ArcSwapOption::empty()), Arc::new(crate::status::FrameActivity::default()));
+        assert!(advertising_reports(&ext[..ext.len() - 1]).is_err());
+        let sensor = RidBle(
+            RidBleYaml::absent(),
+            Arc::new(arc_swap::ArcSwapOption::empty()),
+            Arc::new(crate::status::FrameActivity::default()),
+        );
         let health = Arc::new(ArcSwap::from_pointee(SensorHealth::initializing("rid_ble")));
         LongRange::Observed.publish();
         sensor.inventory(None, &health);

@@ -67,7 +67,10 @@ pub fn ingest_frame(dot11_payload: &[u8], rssi_dbm: i32) -> Option<TelemetryData
                 let framed_start = offset + IE_HEADER_LEN + MIN_VENDOR_IE_LEN;
                 let framed = &dot11_payload[framed_start..ie_end];
                 if let Some(data) = astm::parse_wifi_service_info(
-                    framed, mac_address, rssi_dbm, RidTransport::WifiBeacon,
+                    framed,
+                    mac_address,
+                    rssi_dbm,
+                    RidTransport::WifiBeacon,
                 ) {
                     return Some(data);
                 }
@@ -228,15 +231,25 @@ mod tests {
         let mut trailing = framed;
         trailing.push(0);
         let malformed = [
-            vec![], vec![0x21], vec![0x21, 0xf2, 25], standard_pack(),
-            bad_header, bad_size, bad_count, too_many, trailing,
+            vec![],
+            vec![0x21],
+            vec![0x21, 0xf2, 25],
+            standard_pack(),
+            bad_header,
+            bad_size,
+            bad_count,
+            too_many,
+            trailing,
         ];
         for (case, bad) in malformed.iter().enumerate() {
             let mut frame = management_frame(FC_BEACON, FA_OUI, ODID_OUI_TYPE, bad);
             assert!(ingest_frame(&frame, -52).is_none());
             frame.extend_from_slice(&standard_beacon(0xf7)[MIN_802_11_MGMT_LEN..]);
             let result = ingest_frame(&frame, -52);
-            assert!(result.is_some(), "malformed ODID IE case {case} hid a later valid IE");
+            assert!(
+                result.is_some(),
+                "malformed ODID IE case {case} hid a later valid IE"
+            );
             let data = result.unwrap();
             assert_eq!(data.message_counter, Some(0xf7));
             assert_eq!(data.transport, Some(RidTransport::WifiBeacon));

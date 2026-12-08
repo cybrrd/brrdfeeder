@@ -243,13 +243,18 @@ pub async fn start_capture_loop(
         // with no adapter. No cached name/index is a fallback on refusal.
         let selected = if let Some(identity) = &liveness.identity {
             let observer = Arc::clone(identity);
-            let result = tokio::task::spawn_blocking(move || observer.prepare_with(|adapter| {
-                if !nl80211::interface_is_monitor(adapter.ifindex)? {
-                    nl80211::establish_monitor_mode(adapter.ifindex)?;
-                    std::thread::sleep(Duration::from_millis(400));
-                }
-                Ok(())
-            })).await.map_err(|e| format!("USB capture observer failed: {e}")).and_then(|r| r);
+            let result = tokio::task::spawn_blocking(move || {
+                observer.prepare_with(|adapter| {
+                    if !nl80211::interface_is_monitor(adapter.ifindex)? {
+                        nl80211::establish_monitor_mode(adapter.ifindex)?;
+                        std::thread::sleep(Duration::from_millis(400));
+                    }
+                    Ok(())
+                })
+            })
+            .await
+            .map_err(|e| format!("USB capture observer failed: {e}"))
+            .and_then(|r| r);
             match result {
                 Ok(adapter) => Some(adapter),
                 Err(reason) => {
@@ -258,8 +263,14 @@ pub async fn start_capture_loop(
                     continue;
                 }
             }
-        } else { None };
-        let interface = selected.as_ref().map(|a| a.interface.as_str()).unwrap_or(&interface).to_string();
+        } else {
+            None
+        };
+        let interface = selected
+            .as_ref()
+            .map(|a| a.interface.as_str())
+            .unwrap_or(&interface)
+            .to_string();
         // Re-resolve the ifindex from sysfs every outer iteration —
         // never trust a cached value across a re-open. The 2026-05-13
         // lesson: a USB re-enumeration changes the ifindex (5 → 6), and
@@ -267,7 +278,12 @@ pub async fn start_capture_loop(
         // not wait for the watchdog's next 10s tick. The watchdog also
         // re-resolves on stall; both writing the same atomic is
         // idempotent.
-        match selected.as_ref().map(|a| a.ifindex).map(Ok).unwrap_or_else(|| crate::watchdog::iface_to_ifindex(&interface)) {
+        match selected
+            .as_ref()
+            .map(|a| a.ifindex)
+            .map(Ok)
+            .unwrap_or_else(|| crate::watchdog::iface_to_ifindex(&interface))
+        {
             Ok(idx) => liveness.current_ifindex.store(idx, Ordering::Relaxed),
             Err(e) => eprintln!(
                 "[capture] could not resolve ifindex for {}: {} — using last-known {}",
@@ -280,7 +296,9 @@ pub async fn start_capture_loop(
 
         // Auto-establish monitor mode (startup heal + watchdog-triggered
         // re-heal both flow through here).
-        if selected.is_none() { ensure_monitor_mode(&interface, ifindex).await; }
+        if selected.is_none() {
+            ensure_monitor_mode(&interface, ifindex).await;
+        }
 
         let radio_init_started = Instant::now();
 
@@ -297,7 +315,10 @@ pub async fn start_capture_loop(
                 eprintln!("[-] open capture on {}: {}", interface, e);
                 radio.set(RadioStatus::Error);
                 if liveness.identity.is_some() {
-                    liveness.invalidate_identity(format!("Cannot open USB Wi-Fi capture on {interface}: {e}"), &radio);
+                    liveness.invalidate_identity(
+                        format!("Cannot open USB Wi-Fi capture on {interface}: {e}"),
+                        &radio,
+                    );
                 }
                 // Backoff before retry; the watchdog re-resolves the
                 // ifindex independently, so a re-enumerated device will
@@ -439,7 +460,9 @@ pub async fn start_capture_loop(
                     handle.await
                 }
             }
-        } else { handle.await };
+        } else {
+            handle.await
+        };
         // Wait for the inner loop to exit and decide what to do next.
         match outcome {
             Ok(InnerExit::RestartRequested) => {
@@ -652,17 +675,30 @@ impl PostParse {
 
         // Non-blocking send: backhaul saturation must not stall radio capture.
         match self.context.tx.try_send(payload) {
-            Ok(()) => {self.context.counters.resumed(crate::telemetry_loss::Boundary::CaptureBackhaul);}
+            Ok(()) => {
+                self.context
+                    .counters
+                    .resumed(crate::telemetry_loss::Boundary::CaptureBackhaul);
+            }
             Err(TrySendError::Full(frame)) => {
-                self.context.counters.record_loss(crate::telemetry_loss::Boundary::CaptureBackhaul, frame.timestamp_utc);
+                self.context.counters.record_loss(
+                    crate::telemetry_loss::Boundary::CaptureBackhaul,
+                    frame.timestamp_utc,
+                );
                 self.context
                     .counters
                     .buffer_full
                     .fetch_add(1, Ordering::Relaxed);
             }
             Err(TrySendError::Closed(frame)) => {
-                self.context.counters.buffer_full.fetch_add(1,Ordering::Relaxed);
-                self.context.counters.record_loss(crate::telemetry_loss::Boundary::CaptureBackhaul,frame.timestamp_utc);
+                self.context
+                    .counters
+                    .buffer_full
+                    .fetch_add(1, Ordering::Relaxed);
+                self.context.counters.record_loss(
+                    crate::telemetry_loss::Boundary::CaptureBackhaul,
+                    frame.timestamp_utc,
+                );
                 eprintln!("[-] Backhaul channel closed; halting capture.");
                 return false;
             }
@@ -829,7 +865,10 @@ mod tests {
             assert_eq!(counters.buffer_full.load(Ordering::Relaxed), 1);
             let gaps = counters.loss.lock().unwrap().gaps();
             assert_eq!(gaps.len(), 1);
-            assert_eq!(gaps[0].boundary, crate::telemetry_loss::Boundary::CaptureBackhaul);
+            assert_eq!(
+                gaps[0].boundary,
+                crate::telemetry_loss::Boundary::CaptureBackhaul
+            );
             assert_eq!(gaps[0].count, 1);
             assert!(gaps[0].first_capture_ms > 0);
             assert_eq!(gaps[0].first_capture_ms, gaps[0].last_capture_ms);

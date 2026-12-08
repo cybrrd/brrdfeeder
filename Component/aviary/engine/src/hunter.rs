@@ -691,7 +691,6 @@ fn reset_parked_on_adapter_change(
     }
 }
 
-
 /// Run the Hunter task. Spawns no children; it is itself the channel
 /// rotation loop that should be passed to `tokio::spawn`. Runs for the
 /// lifetime of the engine.
@@ -786,7 +785,9 @@ pub async fn run_hunter(
             let authorization = Arc::clone(&liveness);
             let primary = tokio::task::spawn_blocking(move || {
                 let t0 = Instant::now();
-                let r = authorization.authorize_index(ifindex).and_then(|()| nl80211::set_channel(ifindex, channel));
+                let r = authorization
+                    .authorize_index(ifindex)
+                    .and_then(|()| nl80211::set_channel(ifindex, channel));
                 (r, t0.elapsed().as_millis() as u64)
             })
             .await;
@@ -813,7 +814,9 @@ pub async fn run_hunter(
                     let authorization = Arc::clone(&liveness);
                     let healing = tokio::task::spawn_blocking(move || {
                         let t0 = Instant::now();
-                        let r = authorization.authorize_index(ifindex).and_then(|()| nl80211::set_channel(ifindex, channel));
+                        let r = authorization
+                            .authorize_index(ifindex)
+                            .and_then(|()| nl80211::set_channel(ifindex, channel));
                         (r, t0.elapsed().as_millis() as u64)
                     })
                     .await;
@@ -910,7 +913,8 @@ pub async fn run_hunter(
         let survey_result = tokio::task::spawn_blocking(move || {
             authorization.authorize_index(ifindex)?;
             nl80211::get_survey(ifindex)
-        }).await;
+        })
+        .await;
         match survey_result {
             Ok(Ok(entries)) => {
                 let any_entries = !entries.is_empty();
@@ -950,18 +954,22 @@ mod capture_identity_tests {
     #[test]
     fn wifi_parked_schedule_rearms_on_replacement_even_with_reused_ifindex() {
         let tree = crate::capture_identity::tests::Tree::new();
-        tree.add("wlan1","1-1",5,0,"0e8d:7961","mt7921u");
+        tree.add("wlan1", "1-1", 5, 0, "0e8d:7961", "mt7921u");
         let first = tree.identity(None).resolve().unwrap();
         let mut previous = Some(first.clone());
         let mut parked = true;
-        reset_parked_on_adapter_change(&mut previous,Some(first.clone()),&mut parked);
+        reset_parked_on_adapter_change(&mut previous, Some(first.clone()), &mut parked);
         assert!(parked);
-        let mut replacement = first; replacement.interface = "wlxnew".into();
+        let mut replacement = first;
+        replacement.interface = "wlxnew".into();
         replacement.usb_path = replacement.usb_path.with_file_name("1-2");
-        reset_parked_on_adapter_change(&mut previous,Some(replacement),&mut parked);
-        assert!(!parked,"a new radio must receive the parked channel even if its index is reused");
+        reset_parked_on_adapter_change(&mut previous, Some(replacement), &mut parked);
+        assert!(
+            !parked,
+            "a new radio must receive the parked channel even if its index is reused"
+        );
         parked = true;
-        reset_parked_on_adapter_change(&mut previous,None,&mut parked);
+        reset_parked_on_adapter_change(&mut previous, None, &mut parked);
         assert!(!parked);
     }
 }

@@ -32,9 +32,14 @@ def run(name,args,cwd,expected=0):
 run('go-handoff',['go','test','-count=1','-v','./...'],aviary/'release-system')
 assert (out/'quarantine.json').exists()
 run('rust-baseline',['cargo','test','--offline','--locked','-p','engine','--','--nocapture'],aviary)
+transaction_guard='''if state_path
+        .parent()?
+        .join("update_transaction.json")
+        .exists()
+    {'''
 mutations=[
  ('red-emission','engine/src/upward.rs','"quarantined" => Some(Distress::UpdateQuarantined)','"quarantined" => None','d44_quarantine_enters_existing_red_lane_and_durable_spool'),
- ('early-reconcile','engine/src/blue_policy.rs','if state_path.parent()?.join("update_transaction.json").exists() {','if false && state_path.parent()?.join("update_transaction.json").exists() {','d44_host_health_gate_owns_reconcile_and_mailbox'),
+ ('early-reconcile','engine/src/blue_policy.rs',transaction_guard,'if false && '+transaction_guard.removeprefix('if '),'d44_host_health_gate_owns_reconcile_and_mailbox'),
 ]
 receipts=[]
 with tempfile.TemporaryDirectory(prefix='d44-rust-mutant-') as tmp:

@@ -68,8 +68,10 @@ pub fn ensure_usb_capture_is_not_default_route(iface: &str) -> Result<(), String
 fn ipv6_default_on(table: &str, iface: &str) -> bool {
     table.lines().any(|line| {
         let cols: Vec<_> = line.split_whitespace().collect();
-        cols.len() == 10 && cols[0] == "00000000000000000000000000000000"
-            && cols[1] == "00" && cols[9] == iface
+        cols.len() == 10
+            && cols[0] == "00000000000000000000000000000000"
+            && cols[1] == "00"
+            && cols[9] == iface
     })
 }
 
@@ -118,9 +120,15 @@ mod tests {
     #[test]
     fn wifi_ipv6_uplink_is_refused_independently_of_ipv4() {
         let default = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000001 00000001 00000000 00000000 00000003 wlan1\n";
-        assert!(ipv6_default_on(default,"wlan1"));
-        assert!(!ipv6_default_on(default,"wlan2"));
-        assert!(!ipv6_default_on(&default.replacen(" 00 "," 40 ",1),"wlan1"));
-        assert!(iface_carries_default_route("Iface Destination\nwlan1 00000000\n","wlan1"));
+        assert!(ipv6_default_on(default, "wlan1"));
+        assert!(!ipv6_default_on(default, "wlan2"));
+        assert!(!ipv6_default_on(
+            &default.replacen(" 00 ", " 40 ", 1),
+            "wlan1"
+        ));
+        assert!(iface_carries_default_route(
+            "Iface Destination\nwlan1 00000000\n",
+            "wlan1"
+        ));
     }
 }

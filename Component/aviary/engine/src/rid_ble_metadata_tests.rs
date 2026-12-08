@@ -39,17 +39,29 @@ impl Matrix {
         let valid = valid_extended_metadata(&h);
         let (count, ads, coded) = advertising_reports(&event(&[h])).unwrap();
         let expected_coded = expected && (h[9] == 3 || h[10] == 3);
-        if valid != expected || coded != expected_coded || count != 1 || (!expected && !ads.is_empty()) {
+        if valid != expected
+            || coded != expected_coded
+            || count != 1
+            || (!expected && !ads.is_empty())
+        {
             self.mismatches += 1;
             if self.examples.len() < 8 {
-                self.examples.push(format!("h={h:02x?}: expected valid={expected}, actual={valid}, coded={coded}"));
+                self.examples.push(format!(
+                    "h={h:02x?}: expected valid={expected}, actual={valid}, coded={coded}"
+                ));
             }
         }
     }
     fn finish(self, name: &str, total: usize, positive: usize) {
         assert_eq!(self.total, total);
         assert_eq!(self.positive, positive);
-        println!("{name}: total={}, positive={}, negative={}, mismatches={}", self.total, self.positive, self.total-self.positive, self.mismatches);
+        println!(
+            "{name}: total={}, positive={}, negative={}, mismatches={}",
+            self.total,
+            self.positive,
+            self.total - self.positive,
+            self.mismatches
+        );
         assert_eq!(self.mismatches, 0, "{}", self.examples.join("\n"));
     }
 }
@@ -77,7 +89,8 @@ fn nonperiodic_flags_and_every_sid_matrix() {
         for sid in 0..=255 {
             // AUX_ADV_IND needs ADI (Tables 2.4/2.5). AUX_SCAN_RSP may omit
             // it (Table 2.10); HCI recommends retaining the original SID.
-            let advertisement = [0, 4, 0x20, 0x24, 0x40, 0x44, 1, 5, 0x21, 0x25, 2, 6].contains(&flags);
+            let advertisement =
+                [0, 4, 0x20, 0x24, 0x40, 0x44, 1, 5, 0x21, 0x25, 2, 6].contains(&flags);
             let response = [0x0a, 0x0e, 0x2a, 0x2e, 0x4a, 0x4e].contains(&flags);
             let valid = (advertisement && sid <= 15) || (response && (sid <= 15 || sid == 255));
             m.check(header(flags, sid, 0), valid);
@@ -97,10 +110,20 @@ fn primary_only_presence_matrix() {
                         for status in [0, 0x20, 0x40, 0x60] {
                             for interval in [0, 6] {
                                 let mut h = header(properties | status, sid, interval);
-                                h[2] = address; h[9] = primary; h[10] = 0; h[23] = data_len;
+                                h[2] = address;
+                                h[9] = primary;
+                                h[10] = 0;
+                                h[23] = data_len;
                                 // Vol 6 B Table 2.4, both no-auxiliary rows:
                                 // AdvA mandatory; ADI, SyncInfo, AdvData absent.
-                                m.check(h, address != 255 && sid == 255 && data_len == 0 && status == 0 && interval == 0);
+                                m.check(
+                                    h,
+                                    address != 255
+                                        && sid == 255
+                                        && data_len == 0
+                                        && status == 0
+                                        && interval == 0,
+                                );
                             }
                         }
                     }
@@ -120,13 +143,20 @@ fn legacy_field_combinations_matrix() {
                 for secondary in [0, 3] {
                     for len in [0, 31, 32] {
                         // Enumerate the 64 distinct legacy bit combinations.
-                        if flags & 0x10 == 0 { continue; }
+                        if flags & 0x10 == 0 {
+                            continue;
+                        }
                         let legacy_flags = flags;
                         let mut h = header(legacy_flags, sid, 0);
-                        h[9] = primary; h[10] = secondary; h[23] = len;
+                        h[9] = primary;
+                        h[10] = secondary;
+                        h[23] = len;
                         let valid = [0x10, 0x12, 0x13, 0x15, 0x1a, 0x1b].contains(&legacy_flags)
-                            && sid == 255 && primary == 1 && secondary == 0
-                            && len <= 31 && (legacy_flags != 0x15 || len == 0);
+                            && sid == 255
+                            && primary == 1
+                            && secondary == 0
+                            && len <= 31
+                            && (legacy_flags != 0x15 || len == 0);
                         m.check(h, valid);
                     }
                 }
@@ -141,13 +171,26 @@ fn metadata_scalar_domains_and_reserved_bits() {
     let mut m = Matrix::default();
     for byte in 0..=255 {
         let good = header(0, 0, 6);
-        let mut h = good; h[2] = byte; m.check(h, byte <= 3);
-        let mut h = good; h[9] = byte; m.check(h, byte == 1 || byte == 3);
-        let mut h = good; h[9] = 3; h[10] = byte; m.check(h, (1..=3).contains(&byte));
-        let mut h = good; h[0] = 4; h[16] = byte; m.check(h, byte <= 3 || byte == 0xfe);
-        let mut h = good; h[16] = byte; m.check(h, true); // ignored when undirected
+        let mut h = good;
+        h[2] = byte;
+        m.check(h, byte <= 3);
+        let mut h = good;
+        h[9] = byte;
+        m.check(h, byte == 1 || byte == 3);
+        let mut h = good;
+        h[9] = 3;
+        h[10] = byte;
+        m.check(h, (1..=3).contains(&byte));
+        let mut h = good;
+        h[0] = 4;
+        h[16] = byte;
+        m.check(h, byte <= 3 || byte == 0xfe);
+        let mut h = good;
+        h[16] = byte;
+        m.check(h, true); // ignored when undirected
         for index in [12, 13] {
-            let mut h = good; h[index] = byte;
+            let mut h = good;
+            h[index] = byte;
             m.check(h, byte == 127 || (-127..=20).contains(&(byte as i8)));
         }
     }
@@ -155,7 +198,9 @@ fn metadata_scalar_domains_and_reserved_bits() {
         m.check(header(0, 0, interval), interval == 0 || interval >= 6);
     }
     for bit in 7..16 {
-        for sid in [0, 255] { m.check(header(1 << bit, sid, 6), false); }
+        for sid in [0, 255] {
+            m.check(header(1 << bit, sid, 6), false);
+        }
     }
     m.finish("scalar domains/reserved bits", 67_346, 66_099);
 }
@@ -166,7 +211,8 @@ fn periodic_missing_sid_reproducer() {
     assert!(!advertising_reports(&event(&[h])).unwrap().2);
     h[13] = (-40i8) as u8;
     let (_, ads, coded) = advertising_reports(&event(&[h])).unwrap();
-    assert!(!coded); assert!(ads.is_empty()); // no bypass through emitted ADs
+    assert!(!coded);
+    assert!(ads.is_empty()); // no bypass through emitted ADs
 }
 
 #[test]
@@ -176,7 +222,8 @@ fn directed_periodic_is_valid_with_sid() {
     // Core v5.4 Vol 6 B 2.3.1.6 Table 2.5 explicitly allows SyncInfo in this row.
     let h = header(4, 0, 6);
     assert!(advertising_reports(&event(&[h])).unwrap().2);
-    let mut one_m = header(0, 0, 0); one_m[10] = 1;
+    let mut one_m = header(0, 0, 0);
+    one_m[10] = 1;
     for reports in [[h, one_m], [one_m, h]] {
         assert!(advertising_reports(&event(&reports)).unwrap().2);
     }
@@ -185,7 +232,8 @@ fn directed_periodic_is_valid_with_sid() {
 #[test]
 fn periodic_mixed_reproducers_and_framing() {
     let missing_sid = header(0, 255, 6);
-    let mut one_m = header(0, 0, 0); one_m[10] = 1;
+    let mut one_m = header(0, 0, 0);
+    one_m[10] = 1;
     for reports in [[missing_sid, one_m], [one_m, missing_sid]] {
         assert!(!advertising_reports(&event(&reports)).unwrap().2);
     }
@@ -193,17 +241,24 @@ fn periodic_mixed_reproducers_and_framing() {
         let valid_periodic = header(flags, 0, 6);
         for reports in [[missing_sid, valid_periodic], [valid_periodic, missing_sid]] {
             let (count, _, coded) = advertising_reports(&event(&reports)).unwrap();
-            assert_eq!(count, 2); assert!(coded);
+            assert_eq!(count, 2);
+            assert!(coded);
         }
     }
     for flags in [0, 4, 0x20, 0x24, 0x40, 0x44] {
-        let mut h = header(flags, 0, 6); h[10] = 1;
+        let mut h = header(flags, 0, 6);
+        h[10] = 1;
         assert!(!advertising_reports(&event(&[h])).unwrap().2);
     }
     let p = event(&[header(0, 0, 6)]);
-    for n in 2..p.len() { assert!(advertising_reports(&p[..n]).is_err()); }
-    let mut trailing = p.clone(); trailing.push(0); trailing[2] += 1;
+    for n in 2..p.len() {
+        assert!(advertising_reports(&p[..n]).is_err());
+    }
+    let mut trailing = p.clone();
+    trailing.push(0);
+    trailing[2] += 1;
     assert!(advertising_reports(&trailing).is_err());
-    let mut short = p; short[28] = 1;
+    let mut short = p;
+    short[28] = 1;
     assert!(advertising_reports(&short).is_err());
 }

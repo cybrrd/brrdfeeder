@@ -14,9 +14,9 @@
 //! both signals downstream.
 //! NAN uses Message Pack identity alone because its source MAC may rotate.
 
+use cybrrd_rid_protocol::models::{RidTransport, TelemetryData};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use cybrrd_rid_protocol::models::{RidTransport, TelemetryData};
 
 /// State for one BRRDfeeder node's edge dedup gate.
 ///
@@ -85,7 +85,8 @@ impl DedupGate {
     pub fn gc(&mut self) {
         let now = Instant::now();
         let max_age = self.window * 10;
-        self.last_emit.retain(|_, &mut t| now.duration_since(t) < max_age);
+        self.last_emit
+            .retain(|_, &mut t| now.duration_since(t) < max_age);
     }
 
     /// Used by tests and (in future) ops dashboards. Kept public so a Pro

@@ -42,31 +42,53 @@ pub struct Config {
     pub red_boot_grace_s: u64,
 }
 
-fn default_red_boot_grace_s() -> u64 { 300 }
+fn default_red_boot_grace_s() -> u64 {
+    300
+}
 
 /// R1: grace clamp shared by main.rs and the tests.
-pub fn clamped_grace_s(v: u64) -> u64 { v.min(3600) }
+pub fn clamped_grace_s(v: u64) -> u64 {
+    v.min(3600)
+}
 
 impl Config {
     pub fn validate(&self, node: &str) -> Result<(), String> {
         if !token(node) || !self.spool_dir.is_absolute() || self.spool_dir.file_name().is_none() {
-            return Err("upward requires a single-token node ID and absolute private spool_dir".into());
+            return Err(
+                "upward requires a single-token node ID and absolute private spool_dir".into(),
+            );
         }
         Ok(())
     }
 }
 
 fn token(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Lane { Operational, Red }
+enum Lane {
+    Operational,
+    Red,
+}
 
 impl Lane {
-    fn capacity(self) -> usize { match self { Self::Operational => 8, Self::Red => 32 } }
-    fn label(self) -> &'static str { match self { Self::Operational => "operational", Self::Red => "red" } }
+    fn capacity(self) -> usize {
+        match self {
+            Self::Operational => 8,
+            Self::Red => 32,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Operational => "operational",
+            Self::Red => "red",
+        }
+    }
     fn subject(self, node: &str) -> String {
         match self {
             Self::Operational => format!("cybrrd.silver.node.operational.{node}"),
@@ -74,7 +96,10 @@ impl Lane {
         }
     }
     fn stream(self) -> &'static str {
-        match self { Self::Operational => "CYBRRD_OPERATIONAL", Self::Red => "CYBRRD_ALGEDONIC" }
+        match self {
+            Self::Operational => "CYBRRD_OPERATIONAL",
+            Self::Red => "CYBRRD_ALGEDONIC",
+        }
     }
 }
 
@@ -90,10 +115,23 @@ pub struct Health {
 }
 
 impl Health {
-    pub fn observe(identity_verified: bool, radio_up: bool, gps_required: bool,
-                   gps_healthy: bool, clock_trusted: bool) -> Self {
-        Self { healthy: identity_verified && radio_up && (!gps_required || (gps_healthy && clock_trusted)),
-               identity_verified, radio_up, gps_required, gps_healthy, clock_trusted }
+    pub fn observe(
+        identity_verified: bool,
+        radio_up: bool,
+        gps_required: bool,
+        gps_healthy: bool,
+        clock_trusted: bool,
+    ) -> Self {
+        Self {
+            healthy: identity_verified
+                && radio_up
+                && (!gps_required || (gps_healthy && clock_trusted)),
+            identity_verified,
+            radio_up,
+            gps_required,
+            gps_healthy,
+            clock_trusted,
+        }
     }
 }
 
@@ -116,24 +154,51 @@ pub enum Distress {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateOutcome {
-    schema: String, node_id: String, kind: String, target: String,
-    attempts: u32, observed_unix_ms: u64,
+    schema: String,
+    node_id: String,
+    kind: String,
+    target: String,
+    attempts: u32,
+    observed_unix_ms: u64,
 }
 impl UpdateOutcome {
     fn read(path: &Path, node: &str) -> Option<Self> {
-        let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .ok()?;
         let meta = file.metadata().ok()?;
-        if !meta.is_file() || meta.len() > 4096 { return None; }
-        let mut raw = Vec::new(); file.take(4097).read_to_end(&mut raw).ok()?;
+        if !meta.is_file() || meta.len() > 4096 {
+            return None;
+        }
+        let mut raw = Vec::new();
+        file.take(4097).read_to_end(&mut raw).ok()?;
         let value: Self = serde_json::from_slice(&raw).ok()?;
-        let (engine, console) = value.target.split_once('+').map_or((value.target.as_str(), None), |(a,b)| (a,Some(b)));
-        let valid = |image: &str, repo: &str| image.strip_prefix(repo).is_some_and(|digest|
-            digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-        if value.schema != "cybrrd.update.outcome.v1" || value.node_id != node
+        let (engine, console) = value
+            .target
+            .split_once('+')
+            .map_or((value.target.as_str(), None), |(a, b)| (a, Some(b)));
+        let valid = |image: &str, repo: &str| {
+            image.strip_prefix(repo).is_some_and(|digest| {
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+        };
+        if value.schema != "cybrrd.update.outcome.v1"
+            || value.node_id != node
             || !valid(engine, "ghcr.io/cybrrd/brrdfeeder@sha256:")
-            || console.is_some_and(|image| !valid(image,"ghcr.io/cybrrd/brrdhouse@sha256:"))
-            || !matches!(value.kind.as_str(), "applied" | "rolled_back" | "quarantined" | "rollback_failed")
-            || value.attempts > 2 { return None; }
+            || console.is_some_and(|image| !valid(image, "ghcr.io/cybrrd/brrdhouse@sha256:"))
+            || !matches!(
+                value.kind.as_str(),
+                "applied" | "rolled_back" | "quarantined" | "rollback_failed"
+            )
+            || value.attempts > 2
+        {
+            return None;
+        }
         Some(value)
     }
     fn distress(&self) -> Option<Distress> {
@@ -156,13 +221,35 @@ struct BluetoothReport {
 }
 impl BluetoothReport {
     fn snapshot() -> Self {
-        Self::from_counts(crate::rid_ble::LongRange::current(),
+        Self::from_counts(
+            crate::rid_ble::LongRange::current(),
             cybrrd_rid_protocol::ble::reject_counts(),
-            cybrrd_rid_protocol::ble::unassociated_dropped_total())
+            cybrrd_rid_protocol::ble::unassociated_dropped_total(),
+        )
     }
-    fn from_counts(long_range: crate::rid_ble::LongRange, counts: [u64; 7], unassociated_dropped: u64) -> Self {
-        let names = ["truncated_ad", "no_signature", "bad_payload", "pack_count", "core_decode", "no_location", "unsupported_transport"];
-        Self { long_range, rejects: names.into_iter().zip(counts).map(|(k,v)|(k.into(),v)).collect(), unassociated_dropped }
+    fn from_counts(
+        long_range: crate::rid_ble::LongRange,
+        counts: [u64; 7],
+        unassociated_dropped: u64,
+    ) -> Self {
+        let names = [
+            "truncated_ad",
+            "no_signature",
+            "bad_payload",
+            "pack_count",
+            "core_decode",
+            "no_location",
+            "unsupported_transport",
+        ];
+        Self {
+            long_range,
+            rejects: names
+                .into_iter()
+                .zip(counts)
+                .map(|(k, v)| (k.into(), v))
+                .collect(),
+            unassociated_dropped,
+        }
     }
 }
 
@@ -171,18 +258,35 @@ impl BluetoothReport {
 enum Message {
     #[serde(rename = "cybrrd.node.operational.v1")]
     Operational {
-        #[serde(default, skip_serializing_if = "Option::is_none")] bluetooth: Option<BluetoothReport>,
-        image_digest: Option<String>, engine_version: Option<String>, build_seq: Option<u64>, health: Health,
-        #[serde(default, skip_serializing_if = "Option::is_none")] telemetry_gap: Option<crate::telemetry_loss::Gap>,
-        #[serde(default, skip_serializing_if = "Option::is_none")] credential_renewal: Option<crate::credential_renewal::Report>,
-        #[serde(default, skip_serializing_if = "Option::is_none")] update: Option<UpdateOutcome> },
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bluetooth: Option<BluetoothReport>,
+        image_digest: Option<String>,
+        engine_version: Option<String>,
+        build_seq: Option<u64>,
+        health: Health,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        telemetry_gap: Option<crate::telemetry_loss::Gap>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential_renewal: Option<crate::credential_renewal::Report>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        update: Option<UpdateOutcome>,
+    },
     #[serde(rename = "cybrrd.red.algedonic.v1")]
-    Algedonic { code: Distress, operational: Diagnostics,
-        #[serde(default, skip_serializing_if = "Option::is_none")] update: Option<UpdateOutcome> },
+    Algedonic {
+        code: Distress,
+        operational: Diagnostics,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        update: Option<UpdateOutcome>,
+    },
 }
 
 impl Message {
-    fn lane(&self) -> Lane { match self { Self::Operational { .. } => Lane::Operational, Self::Algedonic { .. } => Lane::Red } }
+    fn lane(&self) -> Lane {
+        match self {
+            Self::Operational { .. } => Lane::Operational,
+            Self::Algedonic { .. } => Lane::Red,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -215,21 +319,40 @@ pub struct Diagnostics {
 
 #[derive(Default)]
 struct Status {
-    pending: AtomicU64, shed: AtomicU64, rejected: AtomicU64, oversized: AtomicU64,
-    attempts: AtomicU64, acknowledged: AtomicU64, failures: AtomicU64, fault: AtomicU8,
+    pending: AtomicU64,
+    shed: AtomicU64,
+    rejected: AtomicU64,
+    oversized: AtomicU64,
+    attempts: AtomicU64,
+    acknowledged: AtomicU64,
+    failures: AtomicU64,
+    fault: AtomicU8,
 }
 impl Status {
     fn snapshot(&self) -> Diagnostics {
-        Diagnostics { telemetry_gap: None, pending: self.pending.load(Ordering::Relaxed), shed_oldest: self.shed.load(Ordering::Relaxed),
-            rejected_handoff: self.rejected.load(Ordering::Relaxed), rejected_payload: self.oversized.load(Ordering::Relaxed),
-            attempts: self.attempts.load(Ordering::Relaxed), acknowledged: self.acknowledged.load(Ordering::Relaxed),
-            failures: self.failures.load(Ordering::Relaxed), fault: self.fault.load(Ordering::Relaxed) }
+        Diagnostics {
+            telemetry_gap: None,
+            pending: self.pending.load(Ordering::Relaxed),
+            shed_oldest: self.shed.load(Ordering::Relaxed),
+            rejected_handoff: self.rejected.load(Ordering::Relaxed),
+            rejected_payload: self.oversized.load(Ordering::Relaxed),
+            attempts: self.attempts.load(Ordering::Relaxed),
+            acknowledged: self.acknowledged.load(Ordering::Relaxed),
+            failures: self.failures.load(Ordering::Relaxed),
+            fault: self.fault.load(Ordering::Relaxed),
+        }
     }
     fn failed(&self, lane: Lane, fault: u8) {
         self.fault.store(fault, Ordering::Relaxed);
         let count = self.failures.fetch_add(1, Ordering::Relaxed) + 1;
         // Bounded by worker backoff, not by producer rate. No credentials/server errors.
-        eprintln!("[upward] lane={} failure={} count={} retained={} engine_continues=true", lane.label(), fault, count, self.pending.load(Ordering::Relaxed));
+        eprintln!(
+            "[upward] lane={} failure={} count={} retained={} engine_continues=true",
+            lane.label(),
+            fault,
+            count,
+            self.pending.load(Ordering::Relaxed)
+        );
     }
     /// Bookkeeping for one acknowledged delivery (a real PubAck). Extracted so
     /// the fault-clear semantics are unit-testable: transport recovery must
@@ -239,7 +362,8 @@ impl Status {
         // PubAck confirms remote delivery, not local storage repair. A durable
         // success clears transport/disk faults; non-durable Red delivery keeps
         // fault=1 even if the immediately preceding failure was transport.
-        self.fault.store(if durable { 0 } else { 1 }, Ordering::Relaxed);
+        self.fault
+            .store(if durable { 0 } else { 1 }, Ordering::Relaxed);
     }
 }
 
@@ -267,72 +391,141 @@ impl Queue {
 }
 
 #[derive(Clone)]
-struct Channel { lane: Lane, queue: Arc<Mutex<Queue>>, status: Arc<Status>, loss: Arc<Mutex<Option<crate::audit::DropCounters>>> }
+struct Channel {
+    lane: Lane,
+    queue: Arc<Mutex<Queue>>,
+    status: Arc<Status>,
+    loss: Arc<Mutex<Option<crate::audit::DropCounters>>>,
+}
 impl Channel {
-    fn new(lane: Lane) -> Self { Self { lane, queue: Arc::new(Mutex::new(Queue::default())), status: Arc::new(Status::default()), loss: Arc::new(Mutex::new(None)) } }
+    fn new(lane: Lane) -> Self {
+        Self {
+            lane,
+            queue: Arc::new(Mutex::new(Queue::default())),
+            status: Arc::new(Status::default()),
+            loss: Arc::new(Mutex::new(None)),
+        }
+    }
     fn enqueue(&self, record: Record) -> bool {
-        if record.message.lane() != self.lane || serde_json::to_vec(&record).map_or(true, |v| v.len() > MAX_PAYLOAD) {
+        if record.message.lane() != self.lane
+            || serde_json::to_vec(&record).map_or(true, |v| v.len() > MAX_PAYLOAD)
+        {
             self.status.oversized.fetch_add(1, Ordering::Relaxed);
             return false;
         }
         // No waiting even if the worker holds the short memory-only lock.
         match self.queue.try_lock() {
-            Ok(mut queue) => { queue.push(record, self.lane); self.account(&queue); true }
-            Err(_) => { self.status.rejected.fetch_add(1, Ordering::Relaxed); false }
+            Ok(mut queue) => {
+                queue.push(record, self.lane);
+                self.account(&queue);
+                true
+            }
+            Err(_) => {
+                self.status.rejected.fetch_add(1, Ordering::Relaxed);
+                false
+            }
         }
     }
     fn enqueue_gap(&self, record: Record) -> bool {
-        if serde_json::to_vec(&record).map_or(true, |v|v.len()>MAX_PAYLOAD) {return false;}
-        let Ok(mut q)=self.queue.try_lock() else {return false;};
-        if q.records.iter().any(|r|r.message_id==record.message_id) {return true;}
-        if q.records.len()>=self.lane.capacity() {return false;}
-        q.push(record,self.lane);self.account(&q);true
+        if serde_json::to_vec(&record).map_or(true, |v| v.len() > MAX_PAYLOAD) {
+            return false;
+        }
+        let Ok(mut q) = self.queue.try_lock() else {
+            return false;
+        };
+        if q.records.iter().any(|r| r.message_id == record.message_id) {
+            return true;
+        }
+        if q.records.len() >= self.lane.capacity() {
+            return false;
+        }
+        q.push(record, self.lane);
+        self.account(&q);
+        true
     }
     fn account(&self, q: &Queue) {
-        self.status.pending.store(q.records.len() as u64, Ordering::Relaxed);
+        self.status
+            .pending
+            .store(q.records.len() as u64, Ordering::Relaxed);
         self.status.shed.store(q.shed_oldest, Ordering::Relaxed);
     }
 }
 
 /// One file + one atomic replacement file per lane, each at most 256 KiB.
 /// Separate advisory locks prevent two engine instances sharing one lane store.
-struct Store { path: PathBuf, _lease: File }
+struct Store {
+    path: PathBuf,
+    _lease: File,
+}
 impl Store {
     fn open(root: &Path, lane: Lane, node: &str) -> std::io::Result<(Self, Queue)> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(root)?;
         std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
-        let lease = OpenOptions::new().create(true).read(true).write(true).mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW).open(root.join(format!("{}.lock", lane.label())))?;
+        let lease = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(root.join(format!("{}.lock", lane.label())))?;
         use std::os::fd::AsRawFd;
         if unsafe { libc::flock(lease.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(std::io::Error::last_os_error());
         }
         let path = root.join(format!("{}.json", lane.label()));
-        let queue = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&path) {
+        let queue = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+        {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Queue::default(),
             Err(e) => return Err(e),
             Ok(file) => {
-                if !file.metadata()?.is_file() || file.metadata()?.len() > MAX_SPOOL { return Err(invalid("invalid spool file")); }
-                let mut bytes = Vec::new(); file.take(MAX_SPOOL + 1).read_to_end(&mut bytes)?;
-                let q: Queue = serde_json::from_slice(&bytes).map_err(|_| invalid("corrupt spool retained"))?;
+                if !file.metadata()?.is_file() || file.metadata()?.len() > MAX_SPOOL {
+                    return Err(invalid("invalid spool file"));
+                }
+                let mut bytes = Vec::new();
+                file.take(MAX_SPOOL + 1).read_to_end(&mut bytes)?;
+                let q: Queue = serde_json::from_slice(&bytes)
+                    .map_err(|_| invalid("corrupt spool retained"))?;
                 let mut ids = std::collections::HashSet::new();
-                if q.records.len() > lane.capacity() || q.records.iter().any(|r| r.node_id != node ||
-                    r.message.lane() != lane || r.message_id.is_empty() || r.message_id.len() > 160 ||
-                    !ids.insert(r.message_id.clone()) || serde_json::to_vec(r).map_or(true, |v| v.len() > MAX_PAYLOAD)) {
+                if q.records.len() > lane.capacity()
+                    || q.records.iter().any(|r| {
+                        r.node_id != node
+                            || r.message.lane() != lane
+                            || r.message_id.is_empty()
+                            || r.message_id.len() > 160
+                            || !ids.insert(r.message_id.clone())
+                            || serde_json::to_vec(r).map_or(true, |v| v.len() > MAX_PAYLOAD)
+                    })
+                {
                     return Err(invalid("spool identity or bound mismatch; retained"));
                 }
                 q
             }
         };
-        Ok((Self { path, _lease: lease }, queue))
+        Ok((
+            Self {
+                path,
+                _lease: lease,
+            },
+            queue,
+        ))
     }
     fn save(path: &Path, queue: &Queue) -> std::io::Result<()> {
         let bytes = serde_json::to_vec(queue).map_err(|_| invalid("spool serialization"))?;
-        if bytes.len() as u64 > MAX_SPOOL { return Err(invalid("spool byte bound")); }
+        if bytes.len() as u64 > MAX_SPOOL {
+            return Err(invalid("spool byte bound"));
+        }
         let temporary = path.with_extension("tmp");
-        let mut file = OpenOptions::new().create(true).truncate(true).write(true).mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW).open(&temporary)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&temporary)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
         std::fs::rename(&temporary, path)?;
@@ -341,11 +534,14 @@ impl Store {
         Ok(())
     }
 }
-fn invalid(s: &str) -> std::io::Error { std::io::Error::new(std::io::ErrorKind::InvalidData, s) }
+fn invalid(s: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, s)
+}
 
 #[derive(Clone)]
 struct Connection {
-    urls: Vec<String>, credentials: String,
+    urls: Vec<String>,
+    credentials: String,
     #[cfg(test)]
     test_user: Option<(String, String)>,
 }
@@ -354,11 +550,21 @@ impl Connection {
         #[cfg(test)]
         let opts = if let Some((user, password)) = &self.test_user {
             ConnectOptions::new().user_and_password(user.clone(), password.clone())
-        } else { ConnectOptions::with_credentials_file(&self.credentials).await.map_err(|_| ())? };
+        } else {
+            ConnectOptions::with_credentials_file(&self.credentials)
+                .await
+                .map_err(|_| ())?
+        };
         #[cfg(not(test))]
-        let opts = ConnectOptions::with_credentials_file(&self.credentials).await.map_err(|_| ())?;
-        let client = opts.custom_inbox_prefix(format!("_INBOX.{node}.upward.{}", lane.label()))
-            .connection_timeout(IO_TIMEOUT).connect(self.urls.join(",")).await.map_err(|_| ())?;
+        let opts = ConnectOptions::with_credentials_file(&self.credentials)
+            .await
+            .map_err(|_| ())?;
+        let client = opts
+            .custom_inbox_prefix(format!("_INBOX.{node}.upward.{}", lane.label()))
+            .connection_timeout(IO_TIMEOUT)
+            .connect(self.urls.join(","))
+            .await
+            .map_err(|_| ())?;
         let mut context = jetstream::new(client);
         context.set_timeout(IO_TIMEOUT);
         Ok(context)
@@ -372,15 +578,31 @@ fn retry_delay(failures: u32) -> Duration {
 
 async fn publish(js: &jetstream::Context, lane: Lane, record: &Record) -> Result<(), ()> {
     let payload = serde_json::to_vec(record).map_err(|_| ())?;
-    let future = js.send_publish(lane.subject(&record.node_id), jetstream::message::PublishMessage::build()
-        .payload(payload.into()).message_id(&record.message_id).expected_stream(lane.stream())).await.map_err(|_| ())?;
+    let future = js
+        .send_publish(
+            lane.subject(&record.node_id),
+            jetstream::message::PublishMessage::build()
+                .payload(payload.into())
+                .message_id(&record.message_id)
+                .expected_stream(lane.stream()),
+        )
+        .await
+        .map_err(|_| ())?;
     let ack = future.await.map_err(|_| ())?;
-    if ack.stream != lane.stream() { return Err(()); }
+    if ack.stream != lane.stream() {
+        return Err(());
+    }
     Ok(())
 }
 
-async fn worker(channel: Channel, root: PathBuf, node: String, connection: Connection, stop: Arc<AtomicBool>) {
-    let mut rotation=crate::credential_renewal::upward_rotation();
+async fn worker(
+    channel: Channel,
+    root: PathBuf,
+    node: String,
+    connection: Connection,
+    stop: Arc<AtomicBool>,
+) {
+    let mut rotation = crate::credential_renewal::upward_rotation();
     let mut store: Option<Store> = None;
     let mut saved_generation: Option<u64> = None;
     let mut js = None;
@@ -391,10 +613,17 @@ async fn worker(channel: Channel, root: PathBuf, node: String, connection: Conne
     let mut last_drops = (0, 0, 0);
     while !stop.load(Ordering::Relaxed) {
         if rotation.has_changed().unwrap_or(false) {
-            rotation.borrow_and_update(); js=None; failures=0; next_attempt=Instant::now();
+            rotation.borrow_and_update();
+            js = None;
+            failures = 0;
+            next_attempt = Instant::now();
         }
         let stats = channel.status.snapshot();
-        let drops = (stats.shed_oldest, stats.rejected_handoff, stats.rejected_payload);
+        let drops = (
+            stats.shed_oldest,
+            stats.rejected_handoff,
+            stats.rejected_payload,
+        );
         if drops != last_drops {
             eprintln!("[upward] lane={} shed_oldest={} rejected_handoff={} rejected_payload={} pending={}",
                       channel.lane.label(), drops.0, drops.1, drops.2, stats.pending);
@@ -406,8 +635,11 @@ async fn worker(channel: Channel, root: PathBuf, node: String, connection: Conne
             match tokio::task::spawn_blocking(move || Store::open(&dir, lane, &id)).await {
                 Ok(Ok((opened, mut recovered))) => {
                     if let Ok(mut queue) = channel.queue.lock() {
-                        for r in queue.records.drain(..) { recovered.push(r, channel.lane); }
-                        recovered.shed_oldest = recovered.shed_oldest.saturating_add(queue.shed_oldest);
+                        for r in queue.records.drain(..) {
+                            recovered.push(r, channel.lane);
+                        }
+                        recovered.shed_oldest =
+                            recovered.shed_oldest.saturating_add(queue.shed_oldest);
                         recovered.generation = queue.generation.wrapping_add(1);
                         *queue = recovered;
                         channel.account(&queue);
@@ -422,15 +654,20 @@ async fn worker(channel: Channel, root: PathBuf, node: String, connection: Conne
             }
         }
         let snapshot = channel.queue.lock().ok().map(|q| q.clone());
-        let Some(snapshot) = snapshot else { sleep(IDLE).await; continue; };
+        let Some(snapshot) = snapshot else {
+            sleep(IDLE).await;
+            continue;
+        };
         let mut durable = saved_generation == Some(snapshot.generation);
         if let Some(opened) = &store {
             if !durable && Instant::now() >= next_disk {
                 let (path, copy) = (opened.path.clone(), snapshot.clone());
                 match tokio::task::spawn_blocking(move || Store::save(&path, &copy)).await {
                     Ok(Ok(())) => {
-                        saved_generation = Some(snapshot.generation); durable = true;
-                        disk_failures = 0; next_disk = Instant::now();
+                        saved_generation = Some(snapshot.generation);
+                        durable = true;
+                        disk_failures = 0;
+                        next_disk = Instant::now();
                     }
                     _ => {
                         channel.status.failed(channel.lane, 1);
@@ -440,15 +677,22 @@ async fn worker(channel: Channel, root: PathBuf, node: String, connection: Conne
                 }
             }
         }
-        if Instant::now() < next_attempt { sleep(IDLE).await; continue; }
+        if Instant::now() < next_attempt {
+            sleep(IDLE).await;
+            continue;
+        }
         // Routine reports wait for durable staging. Red can still escape a broken
         // filesystem, with a visible durability fault and bounded in-memory retry.
         if !durable && channel.lane == Lane::Operational {
             next_attempt = Instant::now() + retry_delay(failures);
             failures = (failures + 1).min(5);
-            sleep(IDLE).await; continue;
+            sleep(IDLE).await;
+            continue;
         }
-        let Some(record) = snapshot.records.front() else { sleep(IDLE).await; continue; };
+        let Some(record) = snapshot.records.front() else {
+            sleep(IDLE).await;
+            continue;
+        };
         channel.status.attempts.fetch_add(1, Ordering::Relaxed);
         if js.is_none() {
             match timeout(IO_TIMEOUT, connection.connect(&node, channel.lane)).await {
@@ -457,18 +701,46 @@ async fn worker(channel: Channel, root: PathBuf, node: String, connection: Conne
             }
         }
         let delivered = if let Some(context) = &js {
-            matches!(timeout(IO_TIMEOUT, publish(context, channel.lane, record)).await, Ok(Ok(())))
-        } else { false };
-        if delivered { // D40 mutation target: retirement requires a real PubAck.
-            if let Message::Algedonic {operational:Diagnostics {telemetry_gap:Some(gap),..},..}=&record.message {
-                let tracker=channel.loss.lock().ok().and_then(|v|v.clone());
-                if let Some(tracker)=tracker {
-                    let gap=gap.clone();
-                    let saved=tokio::task::spawn_blocking(move || tracker.loss.lock().unwrap_or_else(|e|e.into_inner()).acknowledge(&gap)).await;
-                    if !matches!(saved,Ok(Ok(()))) {channel.status.failed(channel.lane,1);sleep(IDLE).await;continue;}
+            matches!(
+                timeout(IO_TIMEOUT, publish(context, channel.lane, record)).await,
+                Ok(Ok(()))
+            )
+        } else {
+            false
+        };
+        if delivered {
+            // D40 mutation target: retirement requires a real PubAck.
+            if let Message::Algedonic {
+                operational:
+                    Diagnostics {
+                        telemetry_gap: Some(gap),
+                        ..
+                    },
+                ..
+            } = &record.message
+            {
+                let tracker = channel.loss.lock().ok().and_then(|v| v.clone());
+                if let Some(tracker) = tracker {
+                    let gap = gap.clone();
+                    let saved = tokio::task::spawn_blocking(move || {
+                        tracker
+                            .loss
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .acknowledge(&gap)
+                    })
+                    .await;
+                    if !matches!(saved, Ok(Ok(()))) {
+                        channel.status.failed(channel.lane, 1);
+                        sleep(IDLE).await;
+                        continue;
+                    }
                 }
             }
-            if let Ok(mut q) = channel.queue.lock() { q.retire(&record.message_id); channel.account(&q); }
+            if let Ok(mut q) = channel.queue.lock() {
+                q.retire(&record.message_id);
+                channel.account(&q);
+            }
             channel.status.delivered(durable);
             eprintln!("[upward] lane={} acknowledged={} durable_staging={} duplicate_delivery_possible=true",
                       channel.lane.label(), record.message_id, durable);
@@ -486,92 +758,214 @@ async fn worker(channel: Channel, root: PathBuf, node: String, connection: Conne
     // still governs a filesystem that never returns; no network drain is awaited.
     if let Some(opened) = store {
         let snapshot = channel.queue.lock().ok().map(|q| q.clone());
-        if let Some(q) = snapshot { let _ = tokio::task::spawn_blocking(move || Store::save(&opened.path, &q)).await; }
+        if let Some(q) = snapshot {
+            let _ = tokio::task::spawn_blocking(move || Store::save(&opened.path, &q)).await;
+        }
     }
 }
 
 pub struct Handle {
-    node: String, nonce: String, sequence: AtomicU64,
-    operational: Channel, red: Channel, stop: Arc<AtomicBool>,
+    node: String,
+    nonce: String,
+    sequence: AtomicU64,
+    operational: Channel,
+    red: Channel,
+    stop: Arc<AtomicBool>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 impl Handle {
     fn record(&self, message: Message, clock_trusted: bool) -> Record {
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
-        Record { message_id: format!("{}:{}:{sequence}", self.node, self.nonce), node_id: self.node.clone(),
-            observed_unix_ms: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
-            clock_trusted, test_only: cfg!(test), message }
+        Record {
+            message_id: format!("{}:{}:{sequence}", self.node, self.nonce),
+            node_id: self.node.clone(),
+            observed_unix_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64),
+            clock_trusted,
+            test_only: cfg!(test),
+            message,
+        }
     }
     #[cfg(test)]
     pub fn operational(&self, identity: &crate::identity::RunningIdentity, health: Health) -> bool {
         self.operational_update(identity, health, None)
     }
-    fn operational_update(&self, identity: &crate::identity::RunningIdentity, mut health: Health, update: Option<UpdateOutcome>) -> bool {
+    fn operational_update(
+        &self,
+        identity: &crate::identity::RunningIdentity,
+        mut health: Health,
+        update: Option<UpdateOutcome>,
+    ) -> bool {
         health.identity_verified = identity.verified_policy_floor().is_some();
-        health.healthy = health.identity_verified && health.radio_up
+        health.healthy = health.identity_verified
+            && health.radio_up
             && (!health.gps_required || (health.gps_healthy && health.clock_trusted));
-        let tracker=self.red.loss.lock().ok().and_then(|v|v.clone());
-        let gaps=tracker.as_ref().map(|c|c.loss.lock().unwrap_or_else(|e|e.into_inner()).gaps()).unwrap_or_default();
-        if tracker.as_ref().is_some_and(|c|c.loss.lock().unwrap_or_else(|e|e.into_inner()).impaired()) {health.healthy=false;}
+        let tracker = self.red.loss.lock().ok().and_then(|v| v.clone());
+        let gaps = tracker
+            .as_ref()
+            .map(|c| c.loss.lock().unwrap_or_else(|e| e.into_inner()).gaps())
+            .unwrap_or_default();
+        if tracker
+            .as_ref()
+            .is_some_and(|c| c.loss.lock().unwrap_or_else(|e| e.into_inner()).impaired())
+        {
+            health.healthy = false;
+        }
         let trusted = health.clock_trusted;
         // Emit one cumulative report per affected boundary. The optional object
         // has the same shape in Red and Silver; existing fields stay unchanged.
         for gap in &gaps {
-            if !self.operational.enqueue(self.record(Message::Operational { bluetooth: Some(BluetoothReport::snapshot()), image_digest: identity.image_digest.clone(),
-                engine_version:identity.engine_version.clone(),build_seq:identity.build_seq,health:health.clone(),update:update.clone(),
-                credential_renewal:Some(crate::credential_renewal::snapshot()),telemetry_gap:Some(gap.clone())},trusted)) {return false;}
+            if !self.operational.enqueue(self.record(
+                Message::Operational {
+                    bluetooth: Some(BluetoothReport::snapshot()),
+                    image_digest: identity.image_digest.clone(),
+                    engine_version: identity.engine_version.clone(),
+                    build_seq: identity.build_seq,
+                    health: health.clone(),
+                    update: update.clone(),
+                    credential_renewal: Some(crate::credential_renewal::snapshot()),
+                    telemetry_gap: Some(gap.clone()),
+                },
+                trusted,
+            )) {
+                return false;
+            }
         }
-        if !gaps.is_empty() {return true;}
-        self.operational.enqueue(self.record(Message::Operational { bluetooth: Some(BluetoothReport::snapshot()), image_digest: identity.image_digest.clone(),
-            engine_version: identity.engine_version.clone(), build_seq: identity.build_seq, health, update, telemetry_gap: None, credential_renewal: Some(crate::credential_renewal::snapshot()) }, trusted))
+        if !gaps.is_empty() {
+            return true;
+        }
+        self.operational.enqueue(self.record(
+            Message::Operational {
+                bluetooth: Some(BluetoothReport::snapshot()),
+                image_digest: identity.image_digest.clone(),
+                engine_version: identity.engine_version.clone(),
+                build_seq: identity.build_seq,
+                health,
+                update,
+                telemetry_gap: None,
+                credential_renewal: Some(crate::credential_renewal::snapshot()),
+            },
+            trusted,
+        ))
     }
     pub fn alarm(&self, code: Distress, clock_trusted: bool) -> bool {
-        self.red.enqueue(self.record(Message::Algedonic { code, operational: self.operational.status.snapshot(), update: None }, clock_trusted))
+        self.red.enqueue(self.record(
+            Message::Algedonic {
+                code,
+                operational: self.operational.status.snapshot(),
+                update: None,
+            },
+            clock_trusted,
+        ))
     }
     fn update_alarm(&self, outcome: &UpdateOutcome, clock_trusted: bool) -> bool {
-        let Some(code) = outcome.distress() else { return true; };
-        self.red.enqueue(self.record(Message::Algedonic { code, operational: self.operational.status.snapshot(), update: Some(outcome.clone()) }, clock_trusted))
+        let Some(code) = outcome.distress() else {
+            return true;
+        };
+        self.red.enqueue(self.record(
+            Message::Algedonic {
+                code,
+                operational: self.operational.status.snapshot(),
+                update: Some(outcome.clone()),
+            },
+            clock_trusted,
+        ))
     }
-    fn gap_alarms(&self, clock_trusted:bool) {
-        let tracker=self.red.loss.lock().ok().and_then(|v|v.clone());
-        let Some(tracker)=tracker else {return;};
-        let pending=tracker.loss.lock().unwrap_or_else(|e|e.into_inner()).pending();
+    fn gap_alarms(&self, clock_trusted: bool) {
+        let tracker = self.red.loss.lock().ok().and_then(|v| v.clone());
+        let Some(tracker) = tracker else {
+            return;
+        };
+        let pending = tracker
+            .loss
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending();
         for gap in pending {
-            let mut diagnostics=self.operational.status.snapshot();diagnostics.telemetry_gap=Some(gap.clone());
-            let mut record=self.record(Message::Algedonic{code:Distress::TelemetryDropped,operational:diagnostics,update:None},clock_trusted);
+            let mut diagnostics = self.operational.status.snapshot();
+            diagnostics.telemetry_gap = Some(gap.clone());
+            let mut record = self.record(
+                Message::Algedonic {
+                    code: Distress::TelemetryDropped,
+                    operational: diagnostics,
+                    update: None,
+                },
+                clock_trusted,
+            );
             // Stable through retry, eviction, and process restart. The ledger
             // keeps the threshold's exact historical count and capture range.
-            record.message_id=format!("{}:gap:{:?}:{}:{}",self.node,gap.boundary,gap.first_capture_ms,gap.count);
-            record.observed_unix_ms=gap.last_capture_ms;
-            if !self.red.enqueue_gap(record) {break;}
+            record.message_id = format!(
+                "{}:gap:{:?}:{}:{}",
+                self.node, gap.boundary, gap.first_capture_ms, gap.count
+            );
+            record.observed_unix_ms = gap.last_capture_ms;
+            if !self.red.enqueue_gap(record) {
+                break;
+            }
         }
     }
-    pub fn routine_failed(&self) -> bool { self.operational.status.fault.load(Ordering::Relaxed) != 0 }
+    pub fn routine_failed(&self) -> bool {
+        self.operational.status.fault.load(Ordering::Relaxed) != 0
+    }
     pub async fn shutdown(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        for task in self.tasks.drain(..) { let _ = task.await; }
+        for task in self.tasks.drain(..) {
+            let _ = task.await;
+        }
     }
 }
 
-pub fn start(config: &Config, node: &str, urls: Vec<String>, credentials: String, counters: crate::audit::DropCounters) -> Result<Handle, String> {
+pub fn start(
+    config: &Config,
+    node: &str,
+    urls: Vec<String>,
+    credentials: String,
+    counters: crate::audit::DropCounters,
+) -> Result<Handle, String> {
     config.validate(node)?;
     // Nonblocking kernel randomness, not wall-clock uniqueness on an RTC-less node.
     let mut nonce = [0u8; 16];
-    if unsafe { libc::getrandom(nonce.as_mut_ptr().cast(), nonce.len(), libc::GRND_NONBLOCK) } != nonce.len() as isize {
+    if unsafe { libc::getrandom(nonce.as_mut_ptr().cast(), nonce.len(), libc::GRND_NONBLOCK) }
+        != nonce.len() as isize
+    {
         return Err("upward session identity unavailable".into());
     }
-    let connection = Connection { urls, credentials, #[cfg(test)] test_user: None };
-    let handle=launch(config,node,hex::encode(nonce),connection);
-    *handle.red.loss.lock().unwrap_or_else(|e|e.into_inner())=Some(counters);
+    let connection = Connection {
+        urls,
+        credentials,
+        #[cfg(test)]
+        test_user: None,
+    };
+    let handle = launch(config, node, hex::encode(nonce), connection);
+    *handle.red.loss.lock().unwrap_or_else(|e| e.into_inner()) = Some(counters);
     Ok(handle)
 }
 fn launch(config: &Config, node: &str, nonce: String, connection: Connection) -> Handle {
     let operational = Channel::new(Lane::Operational);
     let red = Channel::new(Lane::Red);
     let stop = Arc::new(AtomicBool::new(false));
-    let tasks = [&operational, &red].into_iter().map(|channel| tokio::spawn(worker(
-        channel.clone(), config.spool_dir.clone(), node.to_string(), connection.clone(), stop.clone()))).collect();
-    Handle { node: node.into(), nonce, sequence: AtomicU64::new(0), operational, red, stop, tasks }
+    let tasks = [&operational, &red]
+        .into_iter()
+        .map(|channel| {
+            tokio::spawn(worker(
+                channel.clone(),
+                config.spool_dir.clone(),
+                node.to_string(),
+                connection.clone(),
+                stop.clone(),
+            ))
+        })
+        .collect();
+    Handle {
+        node: node.into(),
+        nonce,
+        sequence: AtomicU64::new(0),
+        operational,
+        red,
+        stop,
+        tasks,
+    }
 }
 
 /// Independent of the old heartbeat queue. One report every 30s and at health
@@ -583,11 +977,16 @@ fn launch(config: &Config, node: &str, nonce: String, connection: Connection) ->
 /// not an immediate one - the operational lane and the legacy heartbeat
 /// publish the unready state throughout. A never-healthy node pages at
 /// <= grace + one tick. Grace 0 restores immediate emission.
-pub async fn monitor(mut handle: Handle, identity: crate::identity::RunningIdentity,
-    radio: crate::heartbeat::RadioState, gps: Arc<arc_swap::ArcSwap<crate::sensor::SensorHealth>>,
-    time: Arc<crate::clock_discipline::TimeTrust>, gps_required: bool,
+pub async fn monitor(
+    mut handle: Handle,
+    identity: crate::identity::RunningIdentity,
+    radio: crate::heartbeat::RadioState,
+    gps: Arc<arc_swap::ArcSwap<crate::sensor::SensorHealth>>,
+    time: Arc<crate::clock_discipline::TimeTrust>,
+    gps_required: bool,
     red_boot_grace: Duration,
-    cancel: tokio_util::sync::CancellationToken) {
+    cancel: tokio_util::sync::CancellationToken,
+) {
     let mut last_health = None;
     let mut last_report = Instant::now() - Duration::from_secs(30);
     let mut previous = Vec::new();
@@ -600,26 +999,57 @@ pub async fn monitor(mut handle: Handle, identity: crate::identity::RunningIdent
     let boot_deadline = Instant::now() + red_boot_grace;
     loop {
         let node = handle.node.clone();
-        let update = tokio::task::spawn_blocking(move || UpdateOutcome::read(
-            Path::new("/var/lib/brrdfeeder/update_outcome.json"), &node)).await.ok().flatten();
-        let health = Health::observe(identity.verified_policy_floor().is_some(),
-            radio.get() == crate::heartbeat::RadioStatus::Up, gps_required,
-            gps.load().state == crate::sensor::SensorState::Healthy, time.is_trusted());
-        if last_health.as_ref() != Some(&health) || last_update != update || last_report.elapsed() >= Duration::from_secs(30) {
-            if handle.operational_update(&identity, health.clone(), update.clone()) { last_report = Instant::now(); last_health = Some(health.clone()); }
+        let update = tokio::task::spawn_blocking(move || {
+            UpdateOutcome::read(Path::new("/var/lib/brrdfeeder/update_outcome.json"), &node)
+        })
+        .await
+        .ok()
+        .flatten();
+        let health = Health::observe(
+            identity.verified_policy_floor().is_some(),
+            radio.get() == crate::heartbeat::RadioStatus::Up,
+            gps_required,
+            gps.load().state == crate::sensor::SensorState::Healthy,
+            time.is_trusted(),
+        );
+        if last_health.as_ref() != Some(&health)
+            || last_update != update
+            || last_report.elapsed() >= Duration::from_secs(30)
+        {
+            if handle.operational_update(&identity, health.clone(), update.clone()) {
+                last_report = Instant::now();
+                last_health = Some(health.clone());
+            }
         }
         if last_update != update {
-            if update.as_ref().is_none_or(|outcome| handle.update_alarm(outcome, health.clock_trusted)) { last_update = update; }
+            if update
+                .as_ref()
+                .is_none_or(|outcome| handle.update_alarm(outcome, health.clock_trusted))
+            {
+                last_update = update;
+            }
         }
         // Data-loss Red is never suppressed by the sensor boot grace.
         handle.gap_alarms(health.clock_trusted);
         let mut faults = Vec::new();
-        if crate::credential_renewal::alert() {faults.push(Distress::CredentialRenewalRequired);}
-        if !health.identity_verified { faults.push(Distress::RunningIdentityUnverified); }
-        if !health.radio_up { faults.push(Distress::RadioUnavailable); }
-        if gps_required && !health.gps_healthy { faults.push(Distress::RequiredGpsUnavailable); }
-        if gps_required && !health.clock_trusted { faults.push(Distress::ClockUntrusted); }
-        if handle.routine_failed() { faults.push(Distress::OperationalDeliveryFailed); }
+        if crate::credential_renewal::alert() {
+            faults.push(Distress::CredentialRenewalRequired);
+        }
+        if !health.identity_verified {
+            faults.push(Distress::RunningIdentityUnverified);
+        }
+        if !health.radio_up {
+            faults.push(Distress::RadioUnavailable);
+        }
+        if gps_required && !health.gps_healthy {
+            faults.push(Distress::RequiredGpsUnavailable);
+        }
+        if gps_required && !health.clock_trusted {
+            faults.push(Distress::ClockUntrusted);
+        }
+        if handle.routine_failed() {
+            faults.push(Distress::OperationalDeliveryFailed);
+        }
         if Instant::now() < boot_deadline {
             // In grace: suppress emission AND preserve the edge (SHOULD-1) -
             // `previous` is neither advanced nor pruned here, so a fault that
@@ -632,7 +1062,9 @@ pub async fn monitor(mut handle: Handle, identity: crate::identity::RunningIdent
         }
         previous.retain(|code| faults.contains(code));
         for code in faults {
-            if !previous.contains(&code) && handle.alarm(code, health.clock_trusted) { previous.push(code); }
+            if !previous.contains(&code) && handle.alarm(code, health.clock_trusted) {
+                previous.push(code);
+            }
         }
         tokio::select! { _ = cancel.cancelled() => { handle.shutdown().await; return; }, _ = sleep(Duration::from_secs(5)) => {} }
     }

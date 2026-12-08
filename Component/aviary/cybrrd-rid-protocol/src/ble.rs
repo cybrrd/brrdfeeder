@@ -166,9 +166,8 @@ impl BleDecoder {
         now: Instant,
     ) -> Option<TelemetryData> {
         let (mut pack, counter, transport) = counted(decode_ad(ad, meta))?;
-        self.identities.retain(|_, (seen, _)| {
-            now.saturating_duration_since(*seen) < Duration::from_secs(60)
-        });
+        self.identities
+            .retain(|_, (seen, _)| now.saturating_duration_since(*seen) < Duration::from_secs(60));
         {
             if pack.hardware_serial.is_some() || pack.caa_registration.is_some() {
                 if self.identities.len() >= 128 && !self.identities.contains_key(&addr) {
@@ -198,7 +197,10 @@ impl BleDecoder {
                     .or_else(|| identity.caa_registration.clone());
             }
         }
-        if pack.operational_status.is_some() && pack.hardware_serial.is_none() && pack.caa_registration.is_none() {
+        if pack.operational_status.is_some()
+            && pack.hardware_serial.is_none()
+            && pack.caa_registration.is_none()
+        {
             self.unassociated_dropped = self.unassociated_dropped.saturating_add(1);
             UNASSOCIATED_DROPPED.fetch_add(1, Ordering::Relaxed);
             return None;
@@ -254,26 +256,35 @@ mod tests {
     fn bluetooth_cumulative_diagnostics_survive_interval_drains() {
         let before = unassociated_dropped_total();
         let mut decoder = BleDecoder::default();
-        let mut loc=[0u8;25]; loc[0]=0x12; // synthetic unknown position, no real coordinates
-        for _ in 0..2 { assert!(decoder.ingest(&ad(&loc,0),[0x42;6],-40,BT4).is_none()); }
-        assert_eq!(decoder.take_unassociated_dropped(),2);
-        assert_eq!(decoder.take_unassociated_dropped(),0);
-        assert!(unassociated_dropped_total() >= before+2);
+        let mut loc = [0u8; 25];
+        loc[0] = 0x12; // synthetic unknown position, no real coordinates
+        for _ in 0..2 {
+            assert!(decoder.ingest(&ad(&loc, 0), [0x42; 6], -40, BT4).is_none());
+        }
+        assert_eq!(decoder.take_unassociated_dropped(), 2);
+        assert_eq!(decoder.take_unassociated_dropped(), 0);
+        assert!(unassociated_dropped_total() >= before + 2);
         let total = unassociated_dropped_total();
         assert!(unassociated_dropped_total() >= total);
-        let before=reject_counts();
-        assert!(ingest_ad(&[30,0x16], [0;6],-40,BT4).is_none());
-        let after=reject_counts();
+        let before = reject_counts();
+        assert!(ingest_ad(&[30, 0x16], [0; 6], -40, BT4).is_none());
+        let after = reject_counts();
         assert!(after[Reject::TruncatedAd as usize] > before[Reject::TruncatedAd as usize]);
-        let again=reject_counts();
-        for i in 0..7 { assert!(again[i] >= after[i]); }
+        let again = reject_counts();
+        for i in 0..7 {
+            assert!(again[i] >= after[i]);
+        }
     }
 
     #[test]
     fn verify_bb40030_legacy_ad_structure() {
         let (id, loc) = messages();
         let mut decoder = BleDecoder::default();
-        assert!(decoder.ingest(&ad(&id, 7), [1; 6], -40, BT4).unwrap().pos.is_none());
+        assert!(decoder
+            .ingest(&ad(&id, 7), [1; 6], -40, BT4)
+            .unwrap()
+            .pos
+            .is_none());
         let got = decoder.ingest(&ad(&loc, 8), [1; 6], -41, BT4).unwrap();
         assert_eq!(got.drone_id, "TEST");
         assert!((got.pos.as_ref().unwrap().lat - 40.8817203).abs() < 1e-7);
@@ -353,24 +364,47 @@ mod tests {
         let now = Instant::now();
         assert!(decoder
             .ingest_at(&ad(&id, 0), [1; 6], -40, BT4, now)
-            .unwrap().pos.is_none());
-        assert!(decoder.ingest_at(&ad(&loc, 0), [2; 6], -40, BT4, now).is_none());
-        assert!(decoder.ingest_at(&ad(&loc, 0), [1; 6], -40, BT4, now + Duration::from_secs(60)).is_none());
+            .unwrap()
+            .pos
+            .is_none());
+        assert!(decoder
+            .ingest_at(&ad(&loc, 0), [2; 6], -40, BT4, now)
+            .is_none());
+        assert!(decoder
+            .ingest_at(
+                &ad(&loc, 0),
+                [1; 6],
+                -40,
+                BT4,
+                now + Duration::from_secs(60)
+            )
+            .is_none());
         assert_eq!(decoder.take_unassociated_dropped(), 2);
         assert_eq!(decoder.take_unassociated_dropped(), 0);
         assert!(decoder
-                .ingest_at(&ad(&id, 0), [1; 6], -40, BT4, now + Duration::from_secs(61))
-            .unwrap().pos.is_none());
+            .ingest_at(&ad(&id, 0), [1; 6], -40, BT4, now + Duration::from_secs(61))
+            .unwrap()
+            .pos
+            .is_none());
     }
 
     #[test]
     fn synthetic_two_macs_location_before_identity_cross_phy_and_ttl() {
         // Authored normalized JSON, NOT captured RF or customer data. Re-encode
         // the invented fields as a minimal ODID regression fixture.
-        let frames: Vec<crate::models::NormalizedTelemetry> = include_str!(
-            "../tests/fixtures/synthetic-ble-session.jsonl"
-        ).lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-        let find = |mac, known| frames.iter().find(|f| f.data.mac_address == mac && (f.data.drone_id != "UNKNOWN") == known).unwrap().data.clone();
+        let frames: Vec<crate::models::NormalizedTelemetry> =
+            include_str!("../tests/fixtures/synthetic-ble-session.jsonl")
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+        let find = |mac, known| {
+            frames
+                .iter()
+                .find(|f| f.data.mac_address == mac && (f.data.drone_id != "UNKNOWN") == known)
+                .unwrap()
+                .data
+                .clone()
+        };
         let a = [0x02, 0, 0, 0, 0, 1];
         let b = [0x02, 0, 0, 0, 0, 2];
         let location = |data: &TelemetryData| {
@@ -385,7 +419,8 @@ mod tests {
         };
         let basic = |data: &TelemetryData| {
             let mut id = [0u8; 25];
-            id[0] = 2; id[1] = 0x10;
+            id[0] = 2;
+            id[1] = 0x10;
             id[2..2 + data.drone_id.len()].copy_from_slice(data.drone_id.as_bytes());
             id
         };
@@ -400,51 +435,84 @@ mod tests {
         assert!(decoder.ingest_at(&a_loc, a, -90, BT4, now).is_none());
         assert!(decoder.ingest_at(&b_loc, b, -88, BT4, now).is_none());
         let mut lr = vec![0xf2, 25, 2];
-        lr.extend(basic(&a_known)); lr.extend(location(&a_known));
-        assert_eq!(decoder.ingest_at(&ad(&lr, 255), a, -88, BT5, now).unwrap().drone_id, "SYNTHETIC-A");
+        lr.extend(basic(&a_known));
+        lr.extend(location(&a_known));
+        assert_eq!(
+            decoder
+                .ingest_at(&ad(&lr, 255), a, -88, BT5, now)
+                .unwrap()
+                .drone_id,
+            "SYNTHETIC-A"
+        );
         // A's LR identity cannot associate B's legacy location.
         assert!(decoder.ingest_at(&b_loc, b, -88, BT4, now).is_none());
         // Later Basic ID alone never replays either held/dropped position.
-        assert!(decoder.ingest_at(&ad(&basic(&b_known), 20), b, -86, BT4, now).unwrap().pos.is_none());
+        assert!(decoder
+            .ingest_at(&ad(&basic(&b_known), 20), b, -86, BT4, now)
+            .unwrap()
+            .pos
+            .is_none());
         for (mac, loc, serial) in [(a, &a_loc, "SYNTHETIC-A"), (b, &b_loc, "SYNTHETIC-B")] {
-            let got = decoder.ingest_at(loc, mac, -86, BT4, now + Duration::from_secs(59)).unwrap();
+            let got = decoder
+                .ingest_at(loc, mac, -86, BT4, now + Duration::from_secs(59))
+                .unwrap();
             assert_eq!(got.drone_id, serial);
             assert_eq!(got.hardware_serial.as_deref(), Some(serial));
         }
         for (mac, loc) in [(a, &a_loc), (b, &b_loc)] {
-            assert!(decoder.ingest_at(loc, mac, -86, BT4, now + Duration::from_secs(60)).is_none());
+            assert!(decoder
+                .ingest_at(loc, mac, -86, BT4, now + Duration::from_secs(60))
+                .is_none());
         }
         assert_eq!(decoder.take_unassociated_dropped(), 5);
     }
 
     #[test]
     fn synthetic_shared_station_and_zero_operator_survive_decoding() {
-        let rows: Vec<crate::models::NormalizedTelemetry> = include_str!(
-            "../tests/fixtures/synthetic-ble-session.jsonl"
-        ).lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let rows: Vec<crate::models::NormalizedTelemetry> =
+            include_str!("../tests/fixtures/synthetic-ble-session.jsonl")
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
         let mut station = None;
         let mut serials = std::collections::HashSet::new();
-        for row in rows.iter().filter(|r| matches!(r.data.transport, Some(RidTransport::Bt5LongRange))) {
+        for row in rows
+            .iter()
+            .filter(|r| matches!(r.data.transport, Some(RidTransport::Bt5LongRange)))
+        {
             let data = &row.data;
-            let mut basic = [0u8;25]; basic[0]=2; basic[1]=0x10;
-            basic[2..2+data.drone_id.len()].copy_from_slice(data.drone_id.as_bytes());
+            let mut basic = [0u8; 25];
+            basic[0] = 2;
+            basic[1] = 0x10;
+            basic[2..2 + data.drone_id.len()].copy_from_slice(data.drone_id.as_bytes());
             let op = data.operator_pos.as_ref().unwrap();
-            let mut system = [0u8;25]; system[0]=0x42;
-            system[2..6].copy_from_slice(&((op.lat*1e7).round() as i32).to_le_bytes());
-            system[6..10].copy_from_slice(&((op.lon*1e7).round() as i32).to_le_bytes());
+            let mut system = [0u8; 25];
+            system[0] = 0x42;
+            system[2..6].copy_from_slice(&((op.lat * 1e7).round() as i32).to_le_bytes());
+            system[6..10].copy_from_slice(&((op.lon * 1e7).round() as i32).to_le_bytes());
             system[18..20].copy_from_slice(&2000u16.to_le_bytes());
-            let mut operator = [0u8;25]; operator[0]=0x52; operator[2]=b'0';
-            let mut pack = vec![0xf2,25,3];
-            pack.extend(basic); pack.extend(system); pack.extend(operator);
-            let got = ingest_ad(&ad(&pack,255),data.mac_address,-50,BT5).unwrap();
-            assert_eq!(got.operator_id.as_deref(),Some("0"));
+            let mut operator = [0u8; 25];
+            operator[0] = 0x52;
+            operator[2] = b'0';
+            let mut pack = vec![0xf2, 25, 3];
+            pack.extend(basic);
+            pack.extend(system);
+            pack.extend(operator);
+            let got = ingest_ad(&ad(&pack, 255), data.mac_address, -50, BT5).unwrap();
+            assert_eq!(got.operator_id.as_deref(), Some("0"));
             let position = got.operator_pos.unwrap();
-            assert_eq!((position.lat,position.lon,position.alt_m),(op.lat,op.lon,Some(0.0)));
-            let current=(position.lat,position.lon);
-            if let Some(prior)=station { assert_eq!(prior,current); }
-            station=Some(current);serials.insert(got.drone_id);
+            assert_eq!(
+                (position.lat, position.lon, position.alt_m),
+                (op.lat, op.lon, Some(0.0))
+            );
+            let current = (position.lat, position.lon);
+            if let Some(prior) = station {
+                assert_eq!(prior, current);
+            }
+            station = Some(current);
+            serials.insert(got.drone_id);
         }
-        assert_eq!(serials.len(),2);
+        assert_eq!(serials.len(), 2);
     }
 
     #[test]
@@ -454,11 +522,25 @@ mod tests {
         let mut decoder = BleDecoder::default();
         let now = Instant::now();
         for n in 0..129 {
-            decoder.ingest_at(&ad(&id, 0), [n; 6], -40, BT4, now + Duration::from_millis(u64::from(n)));
+            decoder.ingest_at(
+                &ad(&id, 0),
+                [n; 6],
+                -40,
+                BT4,
+                now + Duration::from_millis(u64::from(n)),
+            );
         }
         assert_eq!(decoder.identities.len(), 128);
         assert!(!decoder.identities.contains_key(&[0; 6]));
-        let got = decoder.ingest_at(&ad(&loc, 1), [128; 6], -40, BT4, now + Duration::from_secs(1)).unwrap();
+        let got = decoder
+            .ingest_at(
+                &ad(&loc, 1),
+                [128; 6],
+                -40,
+                BT4,
+                now + Duration::from_secs(1),
+            )
+            .unwrap();
         assert_eq!(got.caa_registration.as_deref(), Some("TEST"));
         assert_eq!(got.hardware_serial, None);
     }
@@ -468,18 +550,31 @@ mod tests {
         let (id, mut loc) = messages();
         let mut decoder = BleDecoder::default();
         let now = Instant::now();
-        let identity = decoder.ingest_at(&ad(&id, 0), [1; 6], -40, BT4, now).unwrap();
+        let identity = decoder
+            .ingest_at(&ad(&id, 0), [1; 6], -40, BT4, now)
+            .unwrap();
         assert!(identity.pos.is_none());
-        let known = decoder.ingest_at(&ad(&loc, 1), [1; 6], -40, BT4, now).unwrap();
+        let known = decoder
+            .ingest_at(&ad(&loc, 1), [1; 6], -40, BT4, now)
+            .unwrap();
         assert!(known.pos.is_some());
         loc[5..13].fill(0);
         loc[1] = 2 << 4; // airborne claim cannot make a zero pair a valid fix
-        let unknown = decoder.ingest_at(&ad(&loc, 2), [1; 6], -40, BT4, now).unwrap();
+        let unknown = decoder
+            .ingest_at(&ad(&loc, 2), [1; 6], -40, BT4, now)
+            .unwrap();
         assert!(unknown.pos.is_none());
         assert_eq!(unknown.drone_id, "TEST");
         assert_eq!(unknown.operational_status, Some(2));
-        assert_eq!(unknown.position_unknown_reason, Some(crate::models::PositionUnknownReason::ZeroPair));
-        assert!(!serde_json::to_value(unknown).unwrap().as_object().unwrap().contains_key("pos"));
+        assert_eq!(
+            unknown.position_unknown_reason,
+            Some(crate::models::PositionUnknownReason::ZeroPair)
+        );
+        assert!(!serde_json::to_value(unknown)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .contains_key("pos"));
     }
 
     #[test]

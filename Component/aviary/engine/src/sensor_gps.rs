@@ -33,9 +33,7 @@ use tokio::sync::mpsc;
 use tokio_serial::SerialPortBuilderExt;
 
 use crate::audit::{SubstrateAuditEvent, KITTLER_LINEAGE};
-use crate::sensor::{
-    now_unix_ms, Sensor, SensorContext, SensorHandle, SensorHealth, SensorState,
-};
+use crate::sensor::{now_unix_ms, Sensor, SensorContext, SensorHandle, SensorHealth, SensorState};
 
 /// One position fix. Lake-writer computes H3 res7/res8 from lat/lon at
 /// ingest (Wave 6.3 lock). Wave 7.2 keeps GpsFix engine-internal —
@@ -109,7 +107,10 @@ impl Sensor for NmeaGps {
 
         tokio::spawn(run_ublox_gps(self, ctx, tx, health_for_task));
 
-        SensorHandle { readings: rx, health }
+        SensorHandle {
+            readings: rx,
+            health,
+        }
     }
 }
 
@@ -309,11 +310,15 @@ fn parse_nmea_line(parser: &mut Nmea, line: &str) -> Option<GpsFix> {
     }
     // D32-F1: accumulated Nmea state is not a new observation. RMC still
     // updates the parser's date, but only the current GGA supplies a new fix.
-    let nmea::ParseResult::GGA(gga) = parsed else { return None };
+    let nmea::ParseResult::GGA(gga) = parsed else {
+        return None;
+    };
     gga.fix_time?;
     let lat = gga.latitude?;
     let lon = gga.longitude?;
-    if !crate::silver::valid_coordinates(lat, lon) { return None; }
+    if !crate::silver::valid_coordinates(lat, lon) {
+        return None;
+    }
     let fix_type = gga.fix_type?;
     let fix_quality = fix_quality_from(fix_type)?;
     let alt_m = gga.altitude.unwrap_or(0.0);
@@ -359,11 +364,7 @@ fn fix_quality_from(ft: nmea::sentences::FixType) -> Option<u8> {
 }
 
 /// ArcSwap helper: read-modify-store the SensorHealth snapshot.
-fn set_state(
-    health: &Arc<ArcSwap<SensorHealth>>,
-    state: SensorState,
-    detail: Option<String>,
-) {
+fn set_state(health: &Arc<ArcSwap<SensorHealth>>, state: SensorState, detail: Option<String>) {
     let prev = health.load();
     let mut h = (**prev).clone();
     h.state = state;
@@ -427,9 +428,29 @@ mod tests {
             let (mut master, mut slave) = (0, 0);
             // C char is unsigned on ARM64 and signed on x86_64.
             let mut name = [0 as libc::c_char; 128];
-            assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, name.as_mut_ptr(), std::ptr::null(), std::ptr::null()) }, 0);
-            let path = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }.to_str().unwrap().to_owned();
-            unsafe { (std::fs::File::from_raw_fd(master), std::fs::File::from_raw_fd(slave), path) }
+            assert_eq!(
+                unsafe {
+                    libc::openpty(
+                        &mut master,
+                        &mut slave,
+                        name.as_mut_ptr(),
+                        std::ptr::null(),
+                        std::ptr::null(),
+                    )
+                },
+                0
+            );
+            let path = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }
+                .to_str()
+                .unwrap()
+                .to_owned();
+            unsafe {
+                (
+                    std::fs::File::from_raw_fd(master),
+                    std::fs::File::from_raw_fd(slave),
+                    path,
+                )
+            }
         }
         let dir = std::env::temp_dir().join(format!("gps-runtime-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
@@ -439,12 +460,19 @@ mod tests {
         let cancel = tokio_util::sync::CancellationToken::new();
         let (audit, _events) = mpsc::channel(16);
         let mut handle = NmeaGps::new(device.to_str().unwrap()).start(SensorContext {
-            node_id: Arc::from("gps-test"), cancel: cancel.clone(), substrate_audit: audit,
+            node_id: Arc::from("gps-test"),
+            cancel: cancel.clone(),
+            substrate_audit: audit,
         });
-        let sentence = nmea_with_checksum("GPGGA,123519,4052.9554,N,09541.4552,W,1,08,0.9,320.0,M,46.9,M,,")+"\r\n";
+        let sentence =
+            nmea_with_checksum("GPGGA,123519,4052.9554,N,09541.4552,W,1,08,0.9,320.0,M,46.9,M,,")
+                + "\r\n";
         tokio::time::sleep(Duration::from_millis(100)).await;
         master.write_all(sentence.as_bytes()).unwrap();
-        tokio::time::timeout(Duration::from_secs(3), handle.readings.recv()).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(3), handle.readings.recv())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(handle.health.load().state, SensorState::Healthy);
         drop(master);
         drop(slave);
@@ -460,7 +488,11 @@ mod tests {
         cancel.cancel();
         std::fs::remove_file(&device).unwrap();
         std::fs::remove_dir(dir).unwrap();
-        assert_eq!(disconnected, SensorState::Failed, "unplug must immediately revoke live GPS health");
+        assert_eq!(
+            disconnected,
+            SensorState::Failed,
+            "unplug must immediately revoke live GPS health"
+        );
         assert!(recovered.unwrap().is_some());
     }
 
@@ -470,46 +502,95 @@ mod tests {
         use std::os::fd::FromRawFd;
         let (mut master, mut slave) = (0, 0);
         let mut name = [0 as libc::c_char; 128];
-        assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, name.as_mut_ptr(), std::ptr::null(), std::ptr::null()) }, 0);
-        let path = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }.to_str().unwrap().to_owned();
-        let (mut master, _slave) = unsafe { (std::fs::File::from_raw_fd(master), std::fs::File::from_raw_fd(slave)) };
+        assert_eq!(
+            unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    name.as_mut_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
+            },
+            0
+        );
+        let path = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let (mut master, _slave) = unsafe {
+            (
+                std::fs::File::from_raw_fd(master),
+                std::fs::File::from_raw_fd(slave),
+            )
+        };
         use std::os::fd::AsRawFd;
-        unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK); }
+        unsafe {
+            libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
+        }
         let cancel = tokio_util::sync::CancellationToken::new();
         let (audit, _events) = mpsc::channel(16);
         let mut cfg = NmeaGps::new(path);
         cfg.init_sentences = vec!["$PMTK220,1000*1F".into()];
         let mut handle = cfg.start(SensorContext {
-            node_id: Arc::from("gps-test"), cancel: cancel.clone(), substrate_audit: audit,
+            node_id: Arc::from("gps-test"),
+            cancel: cancel.clone(),
+            substrate_audit: audit,
         });
         let mut output = [0u8; 1024];
         tokio::time::sleep(Duration::from_millis(100)).await;
         let silent = master.read(&mut output);
-        assert_eq!(silent.unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "PMTK wrote before any NMEA");
+        assert_eq!(
+            silent.unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "PMTK wrote before any NMEA"
+        );
         master.write_all(b"$GNGGA,bad*00\r\n").unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         let invalid = master.read(&mut output);
-        assert_eq!(invalid.unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "PMTK wrote after invalid NMEA");
-        let gga = nmea_with_checksum("GNGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,")+"\r\n";
+        assert_eq!(
+            invalid.unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "PMTK wrote after invalid NMEA"
+        );
+        let gga =
+            nmea_with_checksum("GNGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,")
+                + "\r\n";
         master.write_all(gga.as_bytes()).unwrap();
-        let fix = tokio::time::timeout(Duration::from_secs(2), handle.readings.recv()).await.unwrap().unwrap();
+        let fix = tokio::time::timeout(Duration::from_secs(2), handle.readings.recv())
+            .await
+            .unwrap()
+            .unwrap();
         let one = master.read(&mut output);
-        assert_eq!(one.unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "PMTK wrote after only one valid sentence");
+        assert_eq!(
+            one.unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "PMTK wrote after only one valid sentence"
+        );
         master.write_all(gga.as_bytes()).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), handle.readings.recv()).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), handle.readings.recv())
+            .await
+            .unwrap()
+            .unwrap();
         let written = master.read(&mut output).unwrap();
         let init = String::from_utf8_lossy(&output[..written]).into_owned();
         master.write_all(gga.as_bytes()).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), handle.readings.recv()).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), handle.readings.recv())
+            .await
+            .unwrap()
+            .unwrap();
         let repeated = master.read(&mut output);
         let health = handle.health.load().state;
         cancel.cancel();
         for result in [repeated] {
-            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::WouldBlock,
-                "PMTK must wait for two confirmed sentences and run only once per open");
+            assert_eq!(
+                result.unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock,
+                "PMTK must wait for two confirmed sentences and run only once per open"
+            );
         }
         assert_eq!(init, "$PMTK220,1000*1F\r\n");
-        assert!((fix.lat-48.1173).abs() < 0.0001);
+        assert!((fix.lat - 48.1173).abs() < 0.0001);
         assert_eq!(health, SensorState::Healthy);
     }
 
@@ -528,9 +609,8 @@ mod tests {
         // the field test site (config.yaml node.location). Quality = 1 (GPS
         // fix), 8 satellites, HDOP 0.9, altitude 320 m MSL.
         // Format: GPGGA,UTC,lat,N,lon,W,quality,sats,hdop,alt,M,geoid,M,age,refid
-        let line = nmea_with_checksum(
-            "GPGGA,123519,4052.9554,N,09541.4552,W,1,08,0.9,320.0,M,46.9,M,,",
-        );
+        let line =
+            nmea_with_checksum("GPGGA,123519,4052.9554,N,09541.4552,W,1,08,0.9,320.0,M,46.9,M,,");
         let mut parser = Nmea::default();
         let fix = parse_nmea_line(&mut parser, &line)
             .expect("expected a GpsFix from a fix-quality-1 GGA");
@@ -562,18 +642,22 @@ mod tests {
     #[test]
     fn d32_non_position_sentence_does_not_refresh_cached_fix() {
         let mut parser = Nmea::default();
-        let gga = nmea_with_checksum(
-            "GPGGA,123519,4052.9554,N,09541.4552,W,1,08,0.9,320.0,M,46.9,M,,",
-        );
+        let gga =
+            nmea_with_checksum("GPGGA,123519,4052.9554,N,09541.4552,W,1,08,0.9,320.0,M,46.9,M,,");
         let first = parse_nmea_line(&mut parser, &gga).expect("valid GGA fixture");
         let vtg = nmea_with_checksum("GPVTG,054.7,T,034.4,M,005.5,N,010.2,K");
         // Verify the fixture is parseable, rather than accepting a checksum or
         // unsupported-sentence error as proof that freshness was preserved.
-        assert!(Nmea::default().parse(&vtg).is_ok(), "valid VTG fixture required");
+        assert!(
+            Nmea::default().parse(&vtg).is_ok(),
+            "valid VTG fixture required"
+        );
         std::thread::sleep(std::time::Duration::from_millis(2));
         let repeated = parse_nmea_line(&mut parser, &vtg);
-        assert!(repeated.is_none(),
-            "non-position VTG refreshed cached GGA: original={first:?}, repeated={repeated:?}");
+        assert!(
+            repeated.is_none(),
+            "non-position VTG refreshed cached GGA: original={first:?}, repeated={repeated:?}"
+        );
     }
 
     /// Substrate-truth: a GGA with fix_quality=0 (cold-start receiver,
@@ -582,8 +666,7 @@ mod tests {
     /// location into the substrate.
     #[test]
     fn parse_no_fix_gga_returns_none() {
-        let cold_start =
-            nmea_with_checksum("GPGGA,123519,,,,,0,00,99.99,,,,,,");
+        let cold_start = nmea_with_checksum("GPGGA,123519,,,,,0,00,99.99,,,,,,");
         let mut parser = Nmea::default();
         assert!(
             parse_nmea_line(&mut parser, &cold_start).is_none(),
@@ -595,7 +678,8 @@ mod tests {
     #[test]
     fn d32_incomplete_gga_cannot_borrow_previous_position() {
         let mut parser = Nmea::default();
-        let good = nmea_with_checksum("GPGGA,123519,4052.9554,N,09541.4552,W,1,08,0.9,320.0,M,46.9,M,,");
+        let good =
+            nmea_with_checksum("GPGGA,123519,4052.9554,N,09541.4552,W,1,08,0.9,320.0,M,46.9,M,,");
         assert!(parse_nmea_line(&mut parser, &good).is_some());
         let incomplete = nmea_with_checksum("GPGGA,123520,,,,,1,08,0.9,320.0,M,46.9,M,,");
         assert!(nmea::parse_str(&incomplete).is_ok());
@@ -624,18 +708,15 @@ mod tests {
     fn gps_utc_assembled_from_rmc_date_plus_time() {
         let mut parser = Nmea::default();
         // RMC: time 123519 (12:35:19), date 230394 (1994-03-23 UTC).
-        let rmc = nmea_with_checksum(
-            "GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W",
-        );
+        let rmc =
+            nmea_with_checksum("GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W");
         // RMC carries no GGA fix-quality → parse_nmea_line emits no GpsFix,
         // but it does accumulate fix_date/fix_time into the parser state.
         let _ = parse_nmea_line(&mut parser, &rmc);
         // Now a fix-quality-1 GGA at the same time-of-day → emits a fix.
-        let gga = nmea_with_checksum(
-            "GPGGA,123519,4052.9554,N,09541.4552,W,1,08,0.9,320.0,M,46.9,M,,",
-        );
-        let fix = parse_nmea_line(&mut parser, &gga)
-            .expect("GGA with a fix should emit a GpsFix");
+        let gga =
+            nmea_with_checksum("GPGGA,123519,4052.9554,N,09541.4552,W,1,08,0.9,320.0,M,46.9,M,,");
+        let fix = parse_nmea_line(&mut parser, &gga).expect("GGA with a fix should emit a GpsFix");
         // 1994-03-23T12:35:19Z = 764_426_119_000 ms (hand-computed, no chrono
         // API in the assertion so it can't drift with the crate version).
         assert_eq!(
@@ -650,9 +731,8 @@ mod tests {
     #[test]
     fn gps_utc_is_none_without_rmc_date() {
         let mut parser = Nmea::default();
-        let gga = nmea_with_checksum(
-            "GPGGA,123519,4052.9554,N,09541.4552,W,1,08,0.9,320.0,M,46.9,M,,",
-        );
+        let gga =
+            nmea_with_checksum("GPGGA,123519,4052.9554,N,09541.4552,W,1,08,0.9,320.0,M,46.9,M,,");
         let fix = parse_nmea_line(&mut parser, &gga).expect("GGA emits a fix");
         assert_eq!(fix.gps_utc_ms, None, "no RMC date → gps_utc_ms None");
     }

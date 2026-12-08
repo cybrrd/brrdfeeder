@@ -32,7 +32,10 @@ impl Drop for Tree {
 }
 #[test]
 fn hotplug_finite_allowlist_and_a728_reason() {
-    assert_eq!(SUPPORTED_USB.as_slice(), &["0bda:876e", "0bda:8771", "0bda:a728"]);
+    assert_eq!(
+        SUPPORTED_USB.as_slice(),
+        &["0bda:876e", "0bda:8771", "0bda:a728"]
+    );
     for usb in [
         "0bda:876e",
         "0bda:8771",

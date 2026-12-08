@@ -44,7 +44,7 @@ provenance:
   decided: "2026-10-04 — scoped NAN reception implementation"
   evidence: >-
     Acceptance-first behavioral red, independent C encoder/decoder fixtures,
-    service-ID and counter-boundary mutations, and Rust 1.88 workspace tests.
+    service-ID and counter-boundary mutations, and Rust workspace tests.
     Public offline contracts execute the workspace tests in hosted CI.
     No real NAN transmitter or field reception has been demonstrated.
 references:

@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix='engine-renewal-mutations-') as td:
  installer=Path(td)/'brrdfeeder/install';installer.mkdir(parents=True)
  shutil.copy2(ROOT.parent/'brrdfeeder/install/brrdfeeder-install.sh',installer/'brrdfeeder-install.sh')
  source=work/'engine/src/credential_renewal.rs';original=source.read_text()
- command=['cargo','+1.88.0','test','--offline','--locked','-p','engine','--bin','engine',NEGATIVE,'--','--exact','--nocapture']
+ command=['cargo','+1.100.1','test','--offline','--locked','-p','engine','--bin','engine',NEGATIVE,'--','--exact','--nocapture']
  r=subprocess.run(command,cwd=work,env=env,capture_output=True,text=True,timeout=300)
  (OUT/'baseline.log').write_text(r.stdout+r.stderr)
  if r.returncode:sys.exit('baseline failed')

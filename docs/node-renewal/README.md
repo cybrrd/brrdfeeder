@@ -37,7 +37,7 @@ Owner clock contract (`OWNER_CLOCK_HOST_GATE`): `renew-owner` runs in a separate
 
 ## Tests and release gates
 
-Registered controls: [ACCEPTANCE.md](ACCEPTANCE.md). Run the Rust 1.88 workspace tests offline and `python3 Component/brrdfeeder/install/tests/credential-renewal/test-contract.py`. `Component/aviary/engine/tests/renewal-mutations.py RECEIPT_DIRECTORY` requires named assertion failures for 17 verifier/storage/reconnect guard removals, not compilation errors. Synthetic loopback NATS wire peers verify actual JWT/key possession on reconnect and ordered delivery of frames retained while the broker connection was unavailable. Recorded guard/test pairs are in [mutation-summary.json](mutation-summary.json).
+Registered controls: [ACCEPTANCE.md](ACCEPTANCE.md). Run the Rust 1.100.1 workspace tests offline and `python3 Component/brrdfeeder/install/tests/credential-renewal/test-contract.py`. `Component/aviary/engine/tests/renewal-mutations.py RECEIPT_DIRECTORY` requires named assertion failures for 17 verifier/storage/reconnect guard removals, not compilation errors. Synthetic loopback NATS wire peers verify actual JWT/key possession on reconnect and ordered delivery of frames retained while the broker connection was unavailable. Recorded guard/test pairs are in [mutation-summary.json](mutation-summary.json).
 
 The companion server's TLS interoperability harness invokes the ignored `flock_lab_transport` unit test. It tests real Go challenge/mint responses against the Rust client for expired-within-grace success and beyond-grace/revoked refusal. It supplies only fresh loopback endpoints/certificates through a test-only path; production URLs cannot be overridden.
 

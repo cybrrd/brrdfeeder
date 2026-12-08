@@ -105,14 +105,14 @@ record admission/256-counter red assertions on the parent branch's code.
 After implementation, prove service-ID and counter-peel mutations fail their
 own assertions; exercise negative controls with paired valid inputs. Generate
 independent C-oracle fixtures with pinned commit/license provenance. Run Rust
-1.88.0 workspace, hosted contracts/CodeQL, and the actual ARM64 release helper.
+1.100.1 workspace, hosted contracts/CodeQL, and the actual ARM64 release helper.
 Capability status may state implemented with synthetic/oracle evidence, never
 field-proven. Engine version is 0.8.26; no tag or release is created.
 
 ## Parent Beacon acceptance
 
 This change is complete only when the following requirements are demonstrated
-by executable tests on Rust 1.88.0.
+by executable tests on Rust 1.100.1.
 
 | Requirement | Test evidence | Acceptance |
 |---|---|---|

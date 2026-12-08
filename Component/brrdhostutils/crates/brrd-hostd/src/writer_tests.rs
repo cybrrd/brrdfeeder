@@ -5,6 +5,45 @@ use crate::fixtures::{Fixture, stamp};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
+mod restart;
+
+// A sibling test can fork while a writer is open and retain its flock until exec.
+// Open the first writer only after entering a process dedicated to this scenario.
+fn isolated_restart(name: &str, scenario: fn() -> Result<()>) -> Result<()> {
+    const CHILD: &str = "BRRD_RESTART_TEST";
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        return scenario();
+    }
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", name])
+        .env(CHILD, name)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{name} exited with {}\n{}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    Ok(())
+}
+
+macro_rules! restart_test {
+    ($name:ident) => {
+        #[test]
+        fn $name() -> Result<()> {
+            let qualified = concat!(module_path!(), "::", stringify!($name));
+            let (_, filter) = qualified.split_once("::").expect("test module path");
+            isolated_restart(filter, restart::$name)
+        }
+    };
+}
+
+restart_test!(writer_lock_restart_and_boot_order);
+restart_test!(pruning_retires_whole_revisions_and_preserves_current_rows);
+restart_test!(age_remains_unknown_across_boot_until_utc_is_trusted);
+restart_test!(rebooted_receiver_needs_new_inventory_and_counter);
+
 fn diagnostic(ms: u64) -> Result<Observation> {
     Ok(Observation {
         kind: EventKind::Rollup,
@@ -15,45 +54,6 @@ fn diagnostic(ms: u64) -> Result<Observation> {
         detail: image(&json!({"start_ms":ms,"end_ms":ms,"count":8}))?,
         changes: vec![],
     })
-}
-#[test]
-fn writer_lock_restart_and_boot_order() -> Result<()> {
-    let dir = TempDir::new()?;
-    let path = dir.path().join("state");
-    assert!(matches!(Reader::open(&path), Err(StoreError::Absent)));
-    assert!(!path.exists());
-    let mut w = Writer::open(&path, "B", "W", stamp(10), Limits::default())?;
-    assert!(
-        Writer::open(&path, "B", "W2", stamp(11), Limits::default()).is_err(),
-        "second writer admitted"
-    );
-    w.running(stamp(12))?;
-    let mut r = Reader::open(&path)?;
-    let s = r.snapshot()?;
-    assert_eq!(s.replay_base[0].floor_rev, 0);
-    assert_eq!(s.replay_base[0].payload.len(), 9);
-    drop(w);
-    let clock = Clock {
-        boot: "B",
-        ms: LEASE_MS + 13,
-        trusted_utc_ms: None,
-    };
-    let expired = s.writer_status(clock);
-    assert_eq!(expired.state, WriterState::Expired);
-    assert_eq!(expired.since_ms, Some(12 + LEASE_MS));
-    assert_eq!(expired.last_witness.unwrap().observed_ms, 12);
-    let previous = s.writer_status(Clock { boot: "C", ..clock });
-    assert_eq!(previous.state, WriterState::PreviousBoot);
-    assert_eq!(previous.since_ms, None);
-    let w = Writer::open(&path, "B", "W2", stamp(20), Limits::default())?;
-    assert_eq!(w.head().evidence.boot_count, 3);
-    w.stop(stamp(30))?;
-    let stopped = r.snapshot()?.writer_status(Clock { ms: 31, ..clock }).state;
-    assert_eq!(stopped, WriterState::Stopped);
-    let w = Writer::open(&path, "C", "W3", stamp(1), Limits::default())?;
-    assert_eq!(w.head().evidence.boot_count, 1);
-    assert_eq!(w.head().head_seq, 5);
-    Ok(())
 }
 #[test]
 fn short_transactions_preserve_burst_order_and_rollback() -> Result<()> {
@@ -79,54 +79,6 @@ fn short_transactions_preserve_burst_order_and_rollback() -> Result<()> {
     assert!(w.publish(&[diagnostic(40)?], stamp(40)).is_err());
     assert_eq!(&before, w.current());
     assert_eq!(reader.snapshot()?.history_window[0].head_rev, 4);
-    Ok(())
-}
-#[test]
-fn pruning_retires_whole_revisions_and_preserves_current_rows() -> Result<()> {
-    for (limits, step) in [
-        (
-            Limits {
-                bytes: 14_000,
-                age_s: 9999,
-            },
-            1,
-        ),
-        (
-            Limits {
-                bytes: HISTORY_BYTES,
-                age_s: 1,
-            },
-            800,
-        ),
-    ] {
-        let dir = TempDir::new()?;
-        let path = dir.path().join("s");
-        let mut w = Writer::open(&path, "B", "W", stamp(0), limits)?;
-        for i in 1..20 {
-            let t = i * step;
-            w.publish(&[diagnostic(t)?, diagnostic(t)?], stamp(t))?;
-        }
-        let s = Reader::open(&path)?.snapshot()?;
-        let h = &s.history_window[0];
-        assert!(h.floor_rev > 0, "history unbounded");
-        assert!(h.floor_rev < h.head_rev);
-        assert_eq!(s.events.first().unwrap().seq, h.base_last_seq + 1);
-        assert_eq!(h.retired_count, h.base_last_seq);
-        assert_eq!(s.replay_base[0].floor_rev, h.floor_rev);
-        assert_eq!(
-            s.events.iter().filter(|e| e.revision == h.head_rev).count(),
-            2
-        );
-        let mut rebuilt = s.replay_base[0].payload.clone();
-        for e in &s.events {
-            apply(&mut rebuilt, e)?;
-        }
-        assert_eq!(&rebuilt, w.current());
-        assert!(encoded_size(&s.events)? + encoded_size(&s.replay_base)? < limits.bytes);
-        drop(w);
-        let w = Writer::open(&path, "B", "W2", stamp(20 * step), limits)?;
-        assert_eq!(w.head().head_rev, h.head_rev + 1);
-    }
     Ok(())
 }
 #[test]
@@ -417,48 +369,6 @@ fn production_budget_retains_recent_evidence_across_many_commits() -> Result<()>
 }
 
 #[test]
-fn age_remains_unknown_across_boot_until_utc_is_trusted() -> Result<()> {
-    let dir = TempDir::new()?;
-    let path = dir.path().join("s");
-    let limits = Limits {
-        bytes: HISTORY_BYTES,
-        age_s: 1,
-    };
-    let w = Writer::open(&path, "B", "W", stamp(2000), limits)?;
-    w.stop(stamp(2100))?;
-    let mut w = Writer::open(
-        &path,
-        "C",
-        "W2",
-        Stamp {
-            ms: 10,
-            utc_ms: None,
-        },
-        limits,
-    )?;
-    let mut reader = Reader::open(&path)?;
-    let s = reader.snapshot()?;
-    assert!(!s.history_age_verified(Clock {
-        boot: "C",
-        ms: 10,
-        trusted_utc_ms: None
-    }));
-    assert_eq!(w.head().floor_rev, 0);
-    let now = Stamp {
-        ms: 11,
-        utc_ms: Some(2_000_000),
-    };
-    w.running(now)?;
-    assert_eq!(w.head().floor_rev, 2);
-    assert!(reader.snapshot()?.history_age_verified(Clock {
-        boot: "C",
-        ms: 11,
-        trusted_utc_ms: now.utc_ms
-    }));
-    Ok(())
-}
-
-#[test]
 fn foreign_payloads_and_missing_wal_are_refused() -> Result<()> {
     let f = Fixture::new()?;
     for (sql, undo) in [
@@ -621,112 +531,6 @@ fn schema_v1_has_the_registered_columns_and_keys() -> Result<()> {
             );
         }
     }
-    Ok(())
-}
-
-#[test]
-fn rebooted_receiver_needs_new_inventory_and_counter() -> Result<()> {
-    let f = Fixture::new()?;
-    let mut w = Writer::open(&f.path, "B", "W2", stamp(12000), Limits::default())?;
-    w.running(stamp(12000))?;
-    let s = f.read()?;
-    let mut gps = s.slots.into_iter().find(|r| r.slot == Slot::Gps).unwrap();
-    gps.state = SlotState::Active;
-    gps.engine_gen = Some(7);
-    let host = s
-        .coverage
-        .into_iter()
-        .find(|r| r.covered_source == Source::Host)
-        .unwrap();
-    let mut engine = host.clone();
-    engine.covered_source = Source::Engine;
-    let old = Observation {
-        kind: EventKind::InventoryComplete,
-        source: Source::Host,
-        method: Method::Reconcile,
-        time: stamp(12000),
-        reason: "Synthetic inventory".into(),
-        detail: image(&json!({"covered_source":"host","epoch":1}))?,
-        changes: vec![
-            Mutation::Put(Box::new(Row::Coverage(host.clone()))),
-            Mutation::Put(Box::new(Row::Coverage(engine))),
-            Mutation::Put(Box::new(Row::Slot(gps.clone()))),
-        ],
-    };
-    w.publish(&[old], stamp(12000))?;
-    let s = f.read()?;
-    let active = s.slots.iter().find(|r| r.slot == Slot::Gps);
-    assert_eq!(
-        s.slot_freshness(
-            active,
-            Clock {
-                boot: "B",
-                ms: 12000,
-                trusted_utc_ms: None
-            }
-        ),
-        Freshness::Current
-    );
-    drop(w);
-    let clock = Clock {
-        boot: "C",
-        ms: 1,
-        trusted_utc_ms: None,
-    };
-    let s = f.read()?;
-    let active = s.slots.iter().find(|r| r.slot == Slot::Gps).unwrap();
-    assert_eq!(active.state, SlotState::Active);
-    assert_eq!(s.slot_freshness(Some(active), clock), Freshness::Stale);
-    assert_eq!(active.evidence.age_ms(clock), None);
-    let now = Stamp {
-        ms: 2,
-        utc_ms: None,
-    };
-    let mut w = Writer::open(&f.path, "C", "W3", now, Limits::default())?;
-    assert_eq!(w.head().evidence.boot_count, 1);
-    w.running(now)?;
-    gps.state = SlotState::Empty;
-    gps.selection = Selection::None;
-    gps.attachment = None;
-    gps.model_key = None;
-    gps.binding_gen = None;
-    gps.engine_gen = None;
-    let mut host = host;
-    host.last_positive_ms = Some(2);
-    host.deadline_ms = Some(2 + LEASE_MS);
-    host.epoch += 1;
-    let absent = Observation {
-        kind: EventKind::MissedEvent,
-        source: Source::Host,
-        method: Method::Reconcile,
-        time: now,
-        reason: "Confirmed absent in new boot".into(),
-        detail: image(
-            &json!({"covered_source":"host","affected_table":"devices","affected_key":["B",7],"since_ms":null,"confirmed_ms":2}),
-        )?,
-        changes: vec![
-            Mutation::Delete {
-                table: "devices",
-                key: vec![json!("B"), json!(7)],
-            },
-            Mutation::Put(Box::new(Row::Slot(gps))),
-            Mutation::Put(Box::new(Row::Coverage(host))),
-        ],
-    };
-    w.publish(&[absent], now)?;
-    let s = f.read()?;
-    assert!(s.devices.is_empty());
-    let gps = s.slots.iter().find(|r| r.slot == Slot::Gps).unwrap();
-    assert_eq!(gps.evidence.boot_id, "C");
-    assert_eq!(gps.state, SlotState::Empty);
-    assert_eq!(
-        s.slot_freshness(Some(gps), Clock { ms: 2, ..clock }),
-        Freshness::Current
-    );
-    let count = w.head().evidence.boot_count;
-    drop(w);
-    let w = Writer::open(&f.path, "C", "W4", now, Limits::default())?;
-    assert_eq!(w.head().evidence.boot_count, count + 1);
     Ok(())
 }
 

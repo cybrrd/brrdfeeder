@@ -12,7 +12,11 @@ drone Remote ID sensor from cyBRRD.
 
 Today, brrdtools shows read-only CPU, memory, swap and disk information.
 Use Status > System Info in `brrd-config` or `brrdctl status --system`.
-Diagnostics and changes to hardware or settings are planned.
+For the latest committed unit observations, use Status > Unit State or
+`brrdctl unit`. Both open the same local SQLite store read-only. Set
+`BRRD_STATE_DB` to the path passed to brrd-hostd when it differs from
+`/var/lib/brrd-hostd/state.db`. In Unit State, scroll with Up/Down and press
+`r` to take a fresh snapshot. The report shows the reader time and revision.
 
 The utilities provide two front ends over one shared library:
 

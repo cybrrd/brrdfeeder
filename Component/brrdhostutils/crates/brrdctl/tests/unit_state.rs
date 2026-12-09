@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Macawi LLC
+use brrd_config::app::{App, Intent};
+use brrd_core::{SnapshotSource, store::*, unit_report::read_at};
+use brrd_hostd::{Limits, Result, Writer};
+use ratatui::{Terminal, backend::TestBackend};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Barrier},
+};
+
+#[path = "unit_state/fixture.rs"]
+mod fixture;
+use fixture::*;
+
+struct Input {
+    path: PathBuf,
+    clock: Clock<'static>,
+    already_read: std::cell::Cell<bool>,
+}
+impl Input {
+    fn report(&self) -> Vec<String> {
+        assert!(
+            !self.already_read.replace(true),
+            "unexpected additional table read"
+        );
+        read_at(&self.path, self.clock)
+    }
+}
+impl SnapshotSource for Input {
+    fn snapshot(&mut self) -> brrd_core::Snapshot {
+        panic!("unexpected system discovery")
+    }
+    fn unit_report(&mut self) -> Vec<String> {
+        self.report()
+    }
+}
+
+// Start both UI reads together, then compare each rendered body line, including
+// the history tail. A tick cannot reread the pinned page.
+fn compare(name: &str, path: &Path, clock: Clock<'static>, expected: &[&str]) -> Result<String> {
+    let barrier = Arc::new(Barrier::new(2));
+    let input = || Input {
+        path: path.to_owned(),
+        clock,
+        already_read: Default::default(),
+    };
+    let (cli, screen) = std::thread::scope(|scope| -> Result<_> {
+        let source = input();
+        let cli_barrier = barrier.clone();
+        let cli = scope.spawn(move || {
+            cli_barrier.wait();
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            assert_eq!(
+                brrdctl::run_with_unit(
+                    ["brrdctl", "unit"],
+                    || panic!("unexpected system discovery"),
+                    || source.report(),
+                    &mut out,
+                    &mut err
+                )
+                .unwrap(),
+                0
+            );
+            assert!(err.is_empty());
+            String::from_utf8(out).unwrap()
+        });
+        let mut app = App::new(input());
+        app.intent(Intent::MoveDown);
+        barrier.wait();
+        app.intent(Intent::Open);
+        app.tick();
+        let cli = cli.join().unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(220, 200))?;
+        terminal.draw(|f| app.draw(f))?;
+        let screen: Vec<_> = (4..199)
+            .map(|y| {
+                (0..220)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .take_while(|line| !line.is_empty())
+            .collect();
+        assert!(screen.len() < 195);
+        Ok((cli, screen))
+    })?;
+    assert_eq!(
+        cli.lines().collect::<Vec<_>>(),
+        screen,
+        "display mismatch: {name}"
+    );
+    for part in expected {
+        assert!(cli.contains(part), "{name}: missing {part}\n{cli}");
+    }
+    println!(
+        "=== {name}: {} equal body lines ===\n[CLI]\n{cli}[Terminal: Status > Unit State]\n{}",
+        screen.len(),
+        screen.join("\n")
+    );
+    Ok(cli)
+}
+
+#[test]
+fn writer_states_and_source_evidence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.db");
+    compare(
+        "never run",
+        &path,
+        clock(1),
+        &["Unavailable (Store absent)", "witness: unknown"],
+    )?;
+    assert!(!path.exists());
+    let open = |id, ms| Writer::open(&path, "boot-A", id, stamp(ms), Limits::default());
+    let mut w = open("one", 10)?;
+    compare("starting", &path, clock(11), &["Writer: Starting"])?;
+    w.running(stamp(1000))?;
+    for source in [Source::Engine, Source::Host, Source::Containers] {
+        coverage(&mut w, source, 1000, false)?;
+    }
+    slots(&mut w, 1000)?;
+    compare(
+        "running, empty inventory",
+        &path,
+        clock(2000),
+        &[
+            "Wi-Fi Remote ID scanning: Current Empty (outside release coverage)",
+            "Bluetooth Remote ID scanning: Current Empty",
+            "Position and time: Current Empty (covered)",
+            "No sensors observed",
+            "Engine GPS report: Unavailable",
+        ],
+    )?;
+    inventory(&mut w, 2000)?;
+    containers(&mut w, 2000, false)?;
+    engine(&mut w, 2000, 2000)?;
+    compare(
+        "puck in use, shared bridge",
+        &path,
+        clock(3000),
+        &[
+            "Unconfirmed RBM-0008 candidate",
+            "Engine use: confirmed",
+            "Engine container: Current Running",
+            "Brrdhouse container: Current Failed",
+            "Satellites used: Current 0",
+            "validity uncertain",
+            "Fix quality: Unavailable unknown",
+        ],
+    )?;
+    compare(
+        "expired engine report, writer running",
+        &path,
+        clock(17001),
+        &[
+            "Writer: Running",
+            "Engine coverage: Observing",
+            "Sensor state: Last known Degraded",
+            "Satellites used: Last known 0",
+            "Attachment 1: Current Receiver present",
+        ],
+    )?;
+    compare(
+        "live store without trusted sample age",
+        &path,
+        Clock {
+            trusted_utc_ms: None,
+            ..clock(3000)
+        },
+        &[
+            "sample age unknown",
+            "Satellites used: Last known 0",
+            "Fix quality: Unavailable unknown",
+        ],
+    )?;
+    let later = 2000 + DAY;
+    w.running(stamp(later))?;
+    for source in [Source::Engine, Source::Host, Source::Containers] {
+        coverage(&mut w, source, later, false)?;
+    }
+    inventory(&mut w, later)?;
+    containers(&mut w, later, false)?;
+    engine(&mut w, later, 2000)?;
+    compare(
+        "frozen after 24 hours",
+        &path,
+        clock(later + 1000),
+        &[
+            "Attachment 1: Current Receiver present",
+            "port owner: Engine",
+            "invocation engine-A",
+            "Sensor state: Current Degraded",
+            "Stale position. Measurements have not advanced since 1002000 UTC ms",
+            "Sample UTC ms: 1002000 | sample age 86401 s",
+            "Satellites used: Last known 0",
+            "HDOP: Last known 9.4",
+            "Engine clearance: Unavailable unknown",
+        ],
+    )?;
+    containers(&mut w, later + 1, true)?;
+    compare(
+        "witnessed engine exit before coverage loss",
+        &path,
+        clock(later + 1000),
+        &[
+            "Engine coverage: Observing",
+            "Engine container: Current Stopped",
+            "Engine use: unconfirmed",
+            "Position and time: Last known Active",
+            "Sensor state: Last known Degraded",
+        ],
+    )?;
+    coverage(&mut w, Source::Engine, later + 2, true)?;
+    compare(
+        "source disconnected",
+        &path,
+        clock(later + 1000),
+        &[
+            "Writer: Running",
+            "Engine coverage: Lost",
+            "Position and time: Last known Active",
+            "Engine use: unconfirmed",
+            "Satellites used: Last known 0",
+        ],
+    )?;
+    containers(&mut w, later + 3, true)?;
+    compare(
+        "engine stopped",
+        &path,
+        clock(later + 1000),
+        &[
+            "Attachment 1: Current Receiver present",
+            "Engine container: Current Stopped",
+            "Sensor state: Last known Degraded",
+        ],
+    )?;
+    w.stop(stamp(later + 4))?;
+    compare(
+        "orderly stop",
+        &path,
+        clock(later + 1000),
+        &[
+            "Orderly stop at 86402004 ms",
+            "Writer: Stopped",
+            "Attachment 1: Last known",
+        ],
+    )?;
+    let mut w = open("two", later + 1001)?;
+    w.running(stamp(later + 1002))?;
+    drop(w); // Unclean exit: no stop record is published.
+    compare(
+        "unclean exit within lease",
+        &path,
+        clock(later + 1003),
+        &[
+            "stored Running",
+            "Running at last witness; lease unexpired",
+            "Attachment 1: Last known",
+        ],
+    )?;
+    compare(
+        "expired unclean writer",
+        &path,
+        clock(later + 1003 + LEASE_MS),
+        &[
+            "Writer: Expired | stored Running",
+            "stop time unknown",
+            "Attachment 1: Last known",
+        ],
+    )?;
+    compare(
+        "reboot without trusted UTC",
+        &path,
+        Clock {
+            boot: "boot-B",
+            ms: 1,
+            trusted_utc_ms: None,
+        },
+        &[
+            "Writer: PreviousBoot",
+            "age unknown",
+            "sample age unknown",
+            "History:",
+            "age unverified",
+            "Last known Active",
+        ],
+    )?;
+    Ok(())
+}
+
+#[test]
+fn foreign_store_reports_failure_without_repair() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("foreign");
+    std::fs::write(&path, b"foreign data")?;
+    compare("malformed", &path, clock(1), &["Unavailable"])?;
+    assert_eq!(std::fs::read(path)?, b"foreign data");
+    Ok(())
+}
+
+#[test]
+fn abrupt_writer_exit_with_committed_wal() -> Result<()> {
+    const FIXTURE: &str = "BRRD_TEST_ABRUPT_WRITER_STORE";
+    if let Some(path) = std::env::var_os(FIXTURE) {
+        let mut w = Writer::open(
+            Path::new(&path),
+            "boot-A",
+            "abrupt",
+            stamp(1000),
+            Limits::default(),
+        )?;
+        w.running(stamp(2000))?;
+        coverage(&mut w, Source::Host, 2000, false)?;
+        slots(&mut w, 2000)?;
+        // Leave immediately after commit, without a stop record or Rust/SQLite destructors.
+        std::process::exit(83);
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.db");
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", "abrupt_writer_exit_with_committed_wal"])
+        .env(FIXTURE, &path)
+        .status()?;
+    assert_eq!(status.code(), Some(83));
+    assert!(std::fs::metadata(dir.path().join("state.db-wal"))?.len() > 32);
+    compare(
+        "crash with committed WAL",
+        &path,
+        clock(2001),
+        &[
+            "stored Running",
+            "Last writer witness: 2000 ms",
+            "Position and time: Current Empty",
+        ],
+    )?;
+    compare(
+        "crashed writer past lease",
+        &path,
+        clock(2001 + LEASE_MS),
+        &["Writer: Expired", "Position and time: Last known Empty"],
+    )?;
+    Ok(())
+}
+
+#[test]
+fn open_page_stays_on_one_revision_until_refresh() -> Result<()> {
+    struct Store(PathBuf);
+    impl SnapshotSource for Store {
+        fn snapshot(&mut self) -> brrd_core::Snapshot {
+            panic!("unexpected system discovery")
+        }
+        fn unit_report(&mut self) -> Vec<String> {
+            read_at(&self.0, clock(3000))
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.db");
+    let mut w = Writer::open(&path, "boot-A", "page", stamp(1), Limits::default())?;
+    w.running(stamp(1000))?;
+    let original = w.head().head_rev;
+    let mut app = App::new(Store(path.clone()));
+    app.intent(Intent::MoveDown);
+    app.intent(Intent::Open);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+    let mut body = |app: &App| -> Result<String> {
+        terminal.draw(|f| app.draw(f))?;
+        Ok((4..23)
+            .map(|y| {
+                (0..80)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n"))
+    };
+    let first = body(&app)?;
+    assert!(first.contains(&format!("as of revision {original} ")));
+    w.running(stamp(2000))?;
+    app.tick();
+    app.intent(Intent::MoveDown);
+    app.intent(Intent::MoveUp);
+    assert_eq!(body(&app)?, first);
+    app.intent(Intent::Refresh);
+    assert!(body(&app)?.contains(&format!("as of revision {} ", w.head().head_rev)));
+    Ok(())
+}
+
+#[test]
+fn snapshots_remain_whole_during_publication() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.db");
+    let mut writer = Writer::open(&path, "boot-A", "publisher", stamp(1), Limits::default())?;
+    writer.running(stamp(2))?;
+    // Each pair of independent readers races the next commit. Either revision
+    // is valid; its header and last event must always agree.
+    let start = Barrier::new(3);
+    let barrier = &start;
+    let path = &path;
+    std::thread::scope(|readers| -> Result<()> {
+        for _ in 0..2 {
+            readers.spawn(move || {
+                let mut results = Vec::new();
+                for _ in 0..8 {
+                    barrier.wait();
+                    results.push(read_at(path, clock(20)));
+                    barrier.wait();
+                }
+                for (i, lines) in results.iter().enumerate() {
+                    let rev = lines[0]
+                        .split_whitespace()
+                        .nth(5)
+                        .unwrap()
+                        .parse::<usize>()
+                        .unwrap();
+                    assert!(
+                        lines
+                            .last()
+                            .unwrap()
+                            .starts_with(&format!("History r{rev} "))
+                    );
+                    assert!((2 + i..=3 + i).contains(&rev));
+                }
+            });
+        }
+        for i in 0..8 {
+            barrier.wait();
+            writer.running(stamp(3 + i))?;
+            barrier.wait();
+        }
+        Ok(())
+    })
+}

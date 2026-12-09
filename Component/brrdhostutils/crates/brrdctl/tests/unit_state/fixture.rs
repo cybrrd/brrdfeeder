@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Macawi LLC
+use brrd_core::store::*;
+use brrd_hostd::{Mutation, Observation, Result, Row, Stamp, Writer};
+use serde_json::json;
+
+pub(super) const DAY: u64 = 86_400_000;
+pub(super) fn stamp(ms: u64) -> Stamp {
+    Stamp {
+        ms,
+        utc_ms: Some(1_000_000 + ms as i64),
+    }
+}
+pub(super) fn clock(ms: u64) -> Clock<'static> {
+    Clock {
+        boot: "boot-A",
+        ms,
+        trusted_utc_ms: stamp(ms).utc_ms,
+    }
+}
+
+fn publish(
+    w: &mut Writer,
+    source: Source,
+    kind: EventKind,
+    time: u64,
+    reason: &str,
+    detail: serde_json::Value,
+    rows: Vec<Row>,
+) -> Result<()> {
+    let observation = Observation {
+        source,
+        kind,
+        method: Method::Reconcile,
+        time: stamp(time),
+        reason: reason.into(),
+        detail: serde_json::from_value(detail)?,
+        changes: rows
+            .into_iter()
+            .map(|r| Mutation::Put(Box::new(r)))
+            .collect(),
+    };
+    w.publish(&[observation], stamp(time))
+}
+pub(super) fn coverage(w: &mut Writer, source: Source, time: u64, lost: bool) -> Result<()> {
+    let r = Coverage {
+        evidence: w.head().evidence.clone(),
+        covered_source: source,
+        epoch: 1,
+        coverage_state: if lost {
+            CoverageState::Lost
+        } else {
+            CoverageState::Observing
+        },
+        last_positive_ms: Some(if lost { time - 1 } else { time }),
+        deadline_ms: Some(time + LEASE_MS),
+        gaps: vec![],
+    };
+    publish(
+        w,
+        Source::Writer,
+        if lost {
+            EventKind::SourceLost
+        } else {
+            EventKind::SourceRecovered
+        },
+        time,
+        if lost {
+            "Source disconnected"
+        } else {
+            "Source observed"
+        },
+        json!({"covered_source":source,"epoch":1}),
+        vec![Row::Coverage(r)],
+    )
+}
+pub(super) fn slots(w: &mut Writer, time: u64) -> Result<()> {
+    let rows = [Slot::Wifi, Slot::Bluetooth, Slot::Gps]
+        .into_iter()
+        .map(|slot| {
+            Row::Slot(SlotStatus {
+                evidence: w.head().evidence.clone(),
+                slot,
+                implemented: Flag(slot == Slot::Gps),
+                binding_gen: None,
+                model_key: None,
+                attachment: None,
+                selection: Selection::None,
+                state: SlotState::Empty,
+                mapped_gen: None,
+                transport_ref: None,
+                engine_gen: None,
+                next_action: None,
+            })
+        })
+        .collect();
+    publish(
+        w,
+        Source::Host,
+        EventKind::InventoryComplete,
+        time,
+        "No sensors observed",
+        json!({"covered_source":"host","epoch":1}),
+        rows,
+    )
+}
+pub(super) fn inventory(w: &mut Writer, time: u64) -> Result<()> {
+    let e = w.head().evidence.clone();
+    let puck = Device {
+        evidence: e.clone(),
+        attachment: 1,
+        bus: Bus::Usb,
+        kind: DeviceKind::Receiver,
+        details: Default::default(),
+        candidate_keys: vec!["RBM-0003".into()],
+        slot: Some(Slot::Gps),
+        eligibility: Eligibility::Eligible,
+        owner: Owner::Engine,
+    };
+    let bridge = Device {
+        attachment: 2,
+        eligibility: Eligibility::Pending,
+        owner: Owner::Unknown,
+        candidate_keys: vec!["RBM-0008".into()],
+        ..puck.clone()
+    };
+    let model = ModelEvidence {
+        evidence: e.clone(),
+        attachment: 2,
+        catalogue_digest: "a".repeat(64),
+        candidate_keys: bridge.candidate_keys.clone(),
+        match_inputs: [
+            ("vendor_id".into(), "10c4".into()),
+            ("product_id".into(), "ea60".into()),
+        ]
+        .into(),
+        eligibility: Eligibility::Pending,
+        profile_revision: None,
+        preference_rank: None,
+    };
+    let slot = SlotStatus {
+        evidence: e,
+        slot: Slot::Gps,
+        implemented: Flag(true),
+        binding_gen: Some(4),
+        model_key: Some("RBM-0003".into()),
+        attachment: Some(1),
+        selection: Selection::Legacy,
+        state: SlotState::Active,
+        mapped_gen: Some(4),
+        transport_ref: Some("legacy".into()),
+        engine_gen: Some(4),
+        next_action: None,
+    };
+    publish(
+        w,
+        Source::Host,
+        EventKind::InventoryComplete,
+        time,
+        "Receiver present; port held by engine",
+        json!({"covered_source":"host","epoch":1}),
+        vec![
+            Row::Device(puck),
+            Row::Device(bridge),
+            Row::Model(model),
+            Row::Slot(slot),
+        ],
+    )
+}
+pub(super) fn engine(w: &mut Writer, time: u64, sample: u64) -> Result<()> {
+    let r = ReceiverStatus {
+        evidence: w.head().evidence.clone(),
+        binding_gen: 4,
+        engine_invocation: Some("engine-A".into()),
+        report_utc_ms: stamp(time).utc_ms,
+        sample_utc_ms: stamp(sample).utc_ms,
+        import_ms: time,
+        interval_s: Some(5),
+        sensor_state: Some(SensorState::Degraded),
+        fix_quality: None,
+        satellites_used: Some(0),
+        hdop: Some(9.4),
+        error_count: None,
+        rating: None,
+        clock_trusted: None,
+        cleared: None,
+        per_system: None,
+    };
+    publish(
+        w,
+        Source::Engine,
+        EventKind::GpsStatus,
+        time,
+        "Engine waiting for GPS fix",
+        json!({"covered_source":"engine"}),
+        vec![Row::Receiver(r)],
+    )
+}
+pub(super) fn containers(w: &mut Writer, time: u64, stopped: bool) -> Result<()> {
+    let engine = Container {
+        evidence: w.head().evidence.clone(),
+        name: ContainerName::Engine,
+        invocation: Some("engine-A".into()),
+        runtime: if stopped {
+            Runtime::Stopped
+        } else {
+            Runtime::Running
+        },
+        health: None,
+        transition_ms: Some(time),
+        exit_cause: None,
+    };
+    let console = Container {
+        name: ContainerName::Brrdhouse,
+        runtime: Runtime::Failed,
+        invocation: Some("console-A".into()),
+        exit_cause: Some("exit 1".into()),
+        ..engine.clone()
+    };
+    publish(
+        w,
+        Source::Containers,
+        EventKind::ContainerStatus,
+        time,
+        "Container state witnessed",
+        json!({"covered_source":"containers"}),
+        vec![Row::Container(engine), Row::Container(console)],
+    )
+}

@@ -193,8 +193,11 @@ version = "0.1.0"
 dependencies = [
  "brrd-config",
  "brrd-core",
+ "brrd-hostd",
  "clap",
  "ratatui",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

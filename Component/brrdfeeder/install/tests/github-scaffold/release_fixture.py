@@ -81,15 +81,26 @@ printf engine-fixture > "$2/brrdfeeder-engine-$1.tar"
         folder=self.work/'out/host-updater';folder.mkdir(parents=True)
         (folder/'brrdfeeder-release-arm64').write_bytes(host)
         (folder/'GO-LICENSE').write_text('Synthetic fixture license')
+        # Inputs that draft-release consumes after protected staging and attestation.
+        digest = hashlib.sha256(host).hexdigest()
+        self.predicate = dict(os='linux', architecture='arm64', build_seq=7,
+                              revision=self.env['GITHUB_SHA'], tag='v1.2.3',
+                              workflow_ref=self.env['GITHUB_WORKFLOW_REF'], run_id=12345, run_attempt=1)
+        (folder/'measurement.json').write_text(json.dumps({'sha256': digest, 'predicate': self.predicate}))
+        staged = self.work/'out/release-notes'
+        staged.mkdir()
+        (staged/'brrdfeeder-release-arm64').write_bytes(host)
+        self.env['ATTESTED_HELPER_DIGEST'] = 'sha256:'+digest
         return self
 
     def __exit__(self,*args):
         self.tmp.cleanup()
 
-    def run(self,script,**env):
+    def run(self,script,*args,**env):
         if 'GITHUB_REF' in env and 'GITHUB_WORKFLOW_REF' not in env:
             env['GITHUB_WORKFLOW_REF']='cybrrd/brrdfeeder/.github/workflows/release.yml@'+env['GITHUB_REF']
-        return subprocess.run(['python3' if script.endswith('.py') else 'bash','.github/scripts/'+script],
+        command = ['python3' if script.endswith('.py') else 'bash', '.github/scripts/'+script, *args]
+        return subprocess.run(command,
             cwd=self.work,env=dict(self.env,**env),text=True,capture_output=True,timeout=30)
 
     def build(self,component,**env):

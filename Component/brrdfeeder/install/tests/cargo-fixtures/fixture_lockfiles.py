@@ -6,13 +6,20 @@ import argparse
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
+import traceback
 
 HERE = Path(__file__).resolve().parent
 WORKSPACE_LOCK = HERE.parents[3] / "aviary/Cargo.lock"
 MEMORY = "memory-negative-control"
 SHUTDOWN = "shutdown-fixture"
+REMEDY = (
+    "From the repository root, run:\n"
+    "python3 Component/brrdfeeder/install/tests/cargo-fixtures/fixture_lockfiles.py --refresh\n"
+    "Commit the refreshed lockfiles with the change that moved the dependency."
+)
 
 
 def packages(lock):
@@ -79,4 +86,19 @@ def check_locks(refresh):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--refresh", action="store_true", help="derive fixture locks from the workspace lock")
-    check_locks(parser.parse_args().refresh)
+    if parser.parse_args().refresh:
+        check_locks(True)
+    else:
+        try:
+            expected = {HERE / name / "Cargo.lock" for name in (MEMORY, SHUTDOWN)}
+            for path in sorted(HERE.rglob("Cargo.lock")):
+                if path not in expected:
+                    raise SystemExit(f"unexpected fixture lockfile: {path}")
+            check_locks(False)
+        except SystemExit as error:
+            print(error, file=sys.stderr)
+        except Exception:
+            traceback.print_exc()
+        else:
+            raise SystemExit(0)
+        raise SystemExit(REMEDY)

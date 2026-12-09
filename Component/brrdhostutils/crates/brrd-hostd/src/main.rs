@@ -46,17 +46,59 @@ fn main() -> Result<()> {
     let mut writer = Writer::open(&path, boot.trim(), &new_token()?, now(), Limits::default())?;
     let mut sources = observer::LinuxStatus;
     let mut watch = watch::Watch::new(Path::new(observer::STATUS));
+    let mut host = observer::Host::default();
+    let mut engine_watch = watch::Watch::new(Path::new(
+        "/run/systemd/units/invocation:brrdfeeder-engine.service",
+    ));
+    let mut console_watch = observer::console_uid().ok().map(|uid| {
+        watch::Watch::new(&PathBuf::from(format!(
+            "/run/user/{uid}/systemd/units/invocation:brrdhouse.service"
+        )))
+    });
+    let mut link_watch = watch::Watch::new(Path::new("/dev/cybrrd_gps"));
+    let mut transport_watch = watch::Watch::new(Path::new("/run/brrdfeeder-gps/device"));
     let mut next = 0;
     loop {
-        let changed = watch.changed();
+        let status_changed = watch.changed();
+        let units_changed =
+            engine_watch.changed() | console_watch.as_mut().is_some_and(|w| w.changed());
+        let mapping_changed = link_watch.changed() | transport_watch.changed();
         let stamp = now();
-        if stamp.ms >= next {
-            observer::units(&mut writer, &mut sources, Method::Reconcile, stamp)?;
-            observer::import(&mut writer, &mut sources, Method::Reconcile, stamp)?;
+        let full = stamp.ms >= next;
+        let inventory_changed = host.observe(&mut writer, full, stamp)?;
+        if full || inventory_changed || mapping_changed || units_changed {
+            let method = if full && !units_changed {
+                Method::Reconcile
+            } else {
+                Method::Event
+            };
+            let engine = observer::units(&mut writer, &mut sources, method, now())?;
+            host.mapping(
+                &mut writer,
+                engine.as_ref(),
+                if full {
+                    Method::Reconcile
+                } else {
+                    Method::Event
+                },
+                now(),
+            )?;
+        }
+        if full || status_changed {
+            observer::import(
+                &mut writer,
+                &mut sources,
+                if status_changed {
+                    Method::Event
+                } else {
+                    Method::Reconcile
+                },
+                now(),
+            )?;
+        }
+        if full {
             writer.running(now())?;
             next = stamp.ms.saturating_add(RECONCILE_MS);
-        } else if changed {
-            observer::import(&mut writer, &mut sources, Method::Event, stamp)?;
         }
         if !matches!(
             stop.recv_timeout(Duration::from_millis(brrd_core::store::BATCH_MS)),

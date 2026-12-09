@@ -31,7 +31,8 @@ impl Watch {
             if inotify::add_watch(
                 &fd,
                 parent,
-                WatchFlags::MOVED_TO
+                WatchFlags::CREATE
+                    | WatchFlags::MOVED_TO
                     | WatchFlags::MOVED_FROM
                     | WatchFlags::DELETE
                     | WatchFlags::CLOSE_WRITE

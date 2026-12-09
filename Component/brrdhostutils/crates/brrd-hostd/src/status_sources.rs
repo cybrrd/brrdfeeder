@@ -16,9 +16,19 @@ pub(crate) struct Unit {
     pub invocation: Option<String>,
     pub transition_ms: Option<u64>,
     pub cause: Option<String>,
+    pub cgroup: Option<String>,
 }
 pub(crate) const STATUS: &str = "/var/lib/brrdfeeder-status/status.json";
 
+pub(crate) fn console_uid() -> Result<u32> {
+    let passwd = std::fs::read_to_string("/etc/passwd")?;
+    passwd
+        .lines()
+        .map(|line| line.split(':').collect::<Vec<_>>())
+        .find(|p| p.first() == Some(&"brrdhouse"))
+        .and_then(|p| p.get(2)?.parse::<u32>().ok())
+        .ok_or_else(|| "console user unavailable".into())
+}
 impl StatusSources for LinuxStatus {
     fn report(&mut self) -> Result<Vec<u8>> {
         report::read_status(Path::new(STATUS))
@@ -30,13 +40,7 @@ impl StatusSources for LinuxStatus {
         let name = match name {
             ContainerName::Engine => "brrdfeeder-engine.service",
             ContainerName::Brrdhouse => {
-                let passwd = std::fs::read_to_string("/etc/passwd")?;
-                let uid = passwd
-                    .lines()
-                    .map(|line| line.split(':').collect::<Vec<_>>())
-                    .find(|p| p.first() == Some(&"brrdhouse"))
-                    .and_then(|p| p.get(2)?.parse::<u32>().ok())
-                    .ok_or("console user unavailable")?;
+                let uid = console_uid()?;
                 cmd.arg("--user")
                     .env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"))
                     .env(
@@ -87,6 +91,10 @@ impl StatusSources for LinuxStatus {
             invocation,
             cause,
             transition_ms: None,
+            cgroup: fields
+                .get("ControlGroup")
+                .filter(|s| s.starts_with('/') && s.len() > 1 && !s.contains(".."))
+                .map(|s| s.to_string()),
         })
     }
 }

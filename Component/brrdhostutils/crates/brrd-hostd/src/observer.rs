@@ -4,12 +4,18 @@ use brrd_core::store::*;
 use brrd_hostd::{Mutation, Observation, Result, Row, Stamp, Writer};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+#[path = "inventory.rs"]
+mod inventory;
+#[path = "linux_usb.rs"]
+mod linux_usb;
+#[path = "mapping.rs"]
+mod mapping;
 #[path = "report.rs"]
 mod report;
 #[path = "status_sources.rs"]
 mod status_sources;
 use status_sources::*;
-pub(crate) use status_sources::{LinuxStatus, STATUS};
+pub(crate) use status_sources::{LinuxStatus, STATUS, console_uid};
 
 fn stored<T: DeserializeOwned>(w: &Writer, table: &str) -> Result<Vec<T>> {
     w.current()
@@ -109,6 +115,16 @@ fn coverage(
     )
 }
 
+fn reconciling_change(
+    source: Source,
+    table: &str,
+    key: Value,
+    old: &Evidence,
+    now: Stamp,
+) -> Value {
+    json!({"covered_source":source,"affected_table":table,"affected_key":[key],"since_ms":old.observed_ms,"confirmed_ms":now.ms})
+}
+
 pub(crate) fn import(
     w: &mut Writer,
     src: &mut impl StatusSources,
@@ -145,13 +161,31 @@ pub(crate) fn import(
             }
         }
         r.import_ms = now.ms;
+        let (kind, detail) = match old.as_ref() {
+            Some(old)
+                if method == Method::Reconcile
+                    && old.evidence.writer_id == w.head().evidence.writer_id =>
+            {
+                (
+                    EventKind::MissedEvent,
+                    reconciling_change(
+                        Source::Engine,
+                        "receiver_status",
+                        json!(0),
+                        &old.evidence,
+                        now,
+                    ),
+                )
+            }
+            _ => (EventKind::GpsStatus, json!({"covered_source":"engine"})),
+        };
         events.push(record(
-            EventKind::GpsStatus,
+            kind,
             Source::Engine,
             method,
             now,
             reason,
-            json!({"covered_source":"engine"}),
+            detail,
             vec![put(Row::Receiver(r))],
         )?);
     }
@@ -164,6 +198,7 @@ pub(crate) fn units(
     method: Method,
     now: Stamp,
 ) -> Result<Option<Unit>> {
+    let previous = stored::<Container>(w, "containers")?;
     let mut changes = Vec::new();
     let mut engine = None;
     let mut observed = false;
@@ -181,8 +216,33 @@ pub(crate) fn units(
             transition_ms: unit.as_ref().and_then(|u| u.transition_ms),
             exit_cause: unit.as_ref().and_then(|u| u.cause.clone()),
         };
+        let prior = previous.iter().find(|c| c.name == name);
+        let (kind, detail) = match prior {
+            Some(old)
+                if unit.is_some()
+                    && old.evidence.writer_id == w.head().evidence.writer_id
+                    && method == Method::Reconcile
+                    && old.runtime != Runtime::Unknown
+                    && (old.runtime != row.runtime || old.invocation != row.invocation) =>
+            {
+                (
+                    EventKind::MissedEvent,
+                    reconciling_change(
+                        Source::Containers,
+                        "containers",
+                        json!(name),
+                        &old.evidence,
+                        now,
+                    ),
+                )
+            }
+            _ => (
+                EventKind::ContainerStatus,
+                json!({"covered_source":"containers"}),
+            ),
+        };
         changes.push(record(
-            EventKind::ContainerStatus,
+            kind,
             Source::Containers,
             method,
             now,
@@ -191,7 +251,7 @@ pub(crate) fn units(
             } else {
                 "Unit observation unavailable"
             },
-            json!({"covered_source":"containers"}),
+            detail,
             vec![put(Row::Container(row))],
         )?);
         if name == ContainerName::Engine {
@@ -206,3 +266,23 @@ pub(crate) fn units(
 #[cfg(test)]
 #[path = "observer_tests.rs"]
 mod tests;
+
+#[derive(Default)]
+pub(crate) struct Host {
+    inventory: inventory::Inventory,
+    usb: linux_usb::LinuxUsb,
+}
+impl Host {
+    pub(crate) fn observe(&mut self, w: &mut Writer, full: bool, now: Stamp) -> Result<bool> {
+        self.inventory.observe(w, &mut self.usb, full, now)
+    }
+    pub(crate) fn mapping(
+        &self,
+        w: &mut Writer,
+        engine: Option<&Unit>,
+        method: Method,
+        now: Stamp,
+    ) -> Result<()> {
+        mapping::project(w, &mut mapping::Legacy, engine, method, now)
+    }
+}

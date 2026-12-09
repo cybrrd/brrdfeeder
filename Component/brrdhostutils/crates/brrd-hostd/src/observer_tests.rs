@@ -20,6 +20,7 @@ impl StatusSources for Synthetic {
             runtime,
             invocation: Some(format!("{name:?}")),
             transition_ms: Some(42),
+            cgroup: None,
             cause: (runtime == Runtime::Failed).then(|| "signal".into()),
         })
     }
@@ -135,3 +136,5 @@ fn independent_units() -> Result<()> {
     }
     Ok(())
 }
+#[path = "host_tests.rs"]
+mod host;

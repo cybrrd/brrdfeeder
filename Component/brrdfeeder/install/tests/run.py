@@ -156,6 +156,8 @@ for group in groups:
             run(name,['go','test','-race','-count=1','-v','./...'],folder)
             run(name+'-vet',['go','vet','./...'],folder)
     elif group == 'rust':
+        run('cargo-fixture-lockfiles', [sys.executable, HERE/'cargo-fixtures/fixture_lockfiles.py'])
+        run('cargo-fixture-lockfile-diagnostics', [sys.executable, HERE/'cargo-fixtures/test_diagnostics.py'])
         run('rust-shutdown-signals',[sys.executable,ROOT/'Component/aviary/engine/tests/shutdown-fixture.py'])
         run('rust-workspace',['cargo','test','--offline','--locked','--workspace','--','--nocapture'],
             ROOT/'Component/aviary',3600)

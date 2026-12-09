@@ -13,8 +13,13 @@ from pathlib import Path
 import signal
 import re
 import subprocess
+import sys
 import tempfile
 import time
+
+ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT / 'Component/brrdfeeder/install/tests/cargo-fixtures'))
+from fixture_lockfiles import SHUTDOWN, prepare_fixture
 
 p=argparse.ArgumentParser(); p.add_argument('--systemd',action='store_true'); args=p.parse_args()
 source=(Path(__file__).resolve().parents[1]/'src/main.rs').read_text()
@@ -44,10 +49,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 '''
 with tempfile.TemporaryDirectory(prefix='brrd-shutdown-') as folder:
     root=Path(folder); (root/'src').mkdir()
-    (root/'Cargo.toml').write_text('[package]\nname="shutdown-fixture"\nversion="0.0.0"\nedition="2021"\n[dependencies]\ntokio={version="1",features=["full"]}\n')
+    prepare_fixture(root, SHUTDOWN)
     (root/'src/main.rs').write_text(prefix+tail)
     env=dict(os.environ,CARGO_TARGET_DIR=str(root/'target'))
-    subprocess.run(['cargo','build','--offline','--manifest-path',str(root/'Cargo.toml')],env=env,check=True)
+    subprocess.run(['cargo','build','--locked','--offline','--manifest-path',str(root/'Cargo.toml')],env=env,check=True)
     binary=root/'target/debug/shutdown-fixture'
     errors=[]
     for stage,sig,want in [('upward',signal.SIGTERM,0),('status',signal.SIGTERM,0),

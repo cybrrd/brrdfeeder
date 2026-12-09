@@ -26,6 +26,9 @@ fixture image) and the pinned NATS image. Tests require Python/YAML, Bash, jq,
 udevadm, a Quadlet generator, Rust 1.100.1, Go 1.27.3, C headers and rootless Podman.
 Do not run the guarded root fixture programs directly on an operator's machine.
 
+After an aviary dependency change, refresh both standalone fixture locks from the
+provisioned workspace cache with `python3 Component/brrdfeeder/install/tests/cargo-fixtures/fixture_lockfiles.py --refresh` from the repository root and commit the resulting lockfile changes.
+
 Only test code and necessary synthetic/frozen fixtures are shipped here.
 Private fleet/history/Caddy and signer-source comparisons stay in the private
 gate. Historical host-bound build/RF acceptance and evidence validators are not

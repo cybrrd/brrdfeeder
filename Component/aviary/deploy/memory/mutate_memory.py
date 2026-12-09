@@ -8,10 +8,13 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-import tomllib
+import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
+sys.path.insert(0, str(ROOT / 'Component/brrdfeeder/install/tests/cargo-fixtures'))
+from fixture_lockfiles import MEMORY, prepare_fixture
+
 rows = []
 
 
@@ -75,8 +78,6 @@ with tempfile.TemporaryDirectory(prefix='brrd-memory-mutants-') as folder:
         (target / 'memory.go').write_text(source.replace(old, new))
         run(name, ['go', 'test', '-run', 'TestMemoryEventIsVisible|TestHostMemoryRemainsVisibleWithoutEngine', '-count=1', './...'], target)
 
-    locked = tomllib.loads((ROOT / 'Component/aviary/Cargo.lock').read_text())
-    versions = {p['name']: p['version'] for p in locked['package'] if p['name'] in ('serde', 'serde_json', 'libc')}
     for name, old, new in (
         ('rust-bytes', '.checked_mul(1024)', '.checked_mul(1000)'),
         ('rust-snapshot-expires', '> 90', '> 9000'),
@@ -87,7 +88,6 @@ with tempfile.TemporaryDirectory(prefix='brrd-memory-mutants-') as folder:
         source = (ROOT / 'Component/aviary/engine/src/memory.rs').read_text()
         assert source.count(old) == 1, name
         (target / 'lib.rs').write_text(source.replace(old, new))
-        (target / 'Cargo.toml').write_text('[package]\nname="memory-negative-control"\nversion="0.0.0"\nedition="2021"\n[lib]\npath="lib.rs"\n[dependencies]\n' +
-            '\n'.join(f'{key} = {{ version = "={value}"' + (', features = ["derive"]' if key == 'serde' else '') + ' }' for key, value in versions.items()) + '\n')
-        run(name, ['cargo', 'test', '--offline', '--target-dir', str(scratch / 'rust-target')], target)
+        prepare_fixture(target, MEMORY)
+        run(name, ['cargo', 'test', '--locked', '--offline', '--target-dir', str(scratch / 'rust-target')], target)
 print(json.dumps(rows, indent=2))

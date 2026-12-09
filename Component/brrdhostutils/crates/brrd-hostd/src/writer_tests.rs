@@ -7,16 +7,28 @@ use tempfile::TempDir;
 
 mod restart;
 
+const CHILD: &str = "BRRD_RESTART_TEST";
+const RECEIPT: &str = "BRRD_RESTART_RECEIPT";
+
 // A sibling test can fork while a writer is open and retain its flock until exec.
 // Open the first writer only after entering a process dedicated to this scenario.
 fn isolated_restart(name: &str, scenario: fn() -> Result<()>) -> Result<()> {
-    const CHILD: &str = "BRRD_RESTART_TEST";
     if std::env::var(CHILD).as_deref() == Ok(name) {
-        return scenario();
+        let receipt = std::env::var_os(RECEIPT).ok_or("missing restart receipt path")?;
+        scenario()?;
+        std::fs::write(receipt, name)?;
+        return Ok(());
     }
+    run_restart_child(name, &["--exact", name])
+}
+
+fn run_restart_child(name: &str, args: &[&str]) -> Result<()> {
+    let dir = TempDir::new()?;
+    let receipt = dir.path().join("completed");
     let output = std::process::Command::new(std::env::current_exe()?)
-        .args(["--exact", name])
+        .args(args)
         .env(CHILD, name)
+        .env(RECEIPT, &receipt)
         .output()?;
     assert!(
         output.status.success(),
@@ -25,24 +37,57 @@ fn isolated_restart(name: &str, scenario: fn() -> Result<()>) -> Result<()> {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
+    if std::fs::read_to_string(receipt).ok().as_deref() != Some(name) {
+        return Err(
+            format!("{name} exited successfully without a matching completion receipt").into(),
+        );
+    }
     Ok(())
 }
 
-macro_rules! restart_test {
-    ($name:ident) => {
-        #[test]
-        fn $name() -> Result<()> {
-            let qualified = concat!(module_path!(), "::", stringify!($name));
-            let (_, filter) = qualified.split_once("::").expect("test module path");
-            isolated_restart(filter, restart::$name)
-        }
+fn restart_filter(scenario: &str) -> String {
+    let (_, module) = module_path!().split_once("::").expect("test module path");
+    format!("{module}::{scenario}")
+}
+
+macro_rules! restart_tests {
+    ($($name:ident),+ $(,)?) => {
+        const RESTART_SCENARIOS: &[&str] = &[$(stringify!($name)),+];
+
+        $(
+            #[test]
+            fn $name() -> Result<()> {
+                isolated_restart(&restart_filter(stringify!($name)), restart::$name)
+            }
+        )+
     };
 }
 
-restart_test!(writer_lock_restart_and_boot_order);
-restart_test!(pruning_retires_whole_revisions_and_preserves_current_rows);
-restart_test!(age_remains_unknown_across_boot_until_utc_is_trusted);
-restart_test!(rebooted_receiver_needs_new_inventory_and_counter);
+restart_tests!(
+    writer_lock_restart_and_boot_order,
+    pruning_retires_whole_revisions_and_preserves_current_rows,
+    age_remains_unknown_across_boot_until_utc_is_trusted,
+    rebooted_receiver_needs_new_inventory_and_counter,
+);
+
+#[test]
+fn restart_parents_require_completion_receipts() {
+    for scenario in RESTART_SCENARIOS {
+        let name = restart_filter(scenario);
+        for args in [
+            &["--exact", "writer_tests::not_a_real_test"][..],
+            &["--list"],
+            &["--help"],
+        ] {
+            let error = run_restart_child(&name, args).expect_err("accepted an incomplete child");
+            assert_eq!(
+                error.to_string(),
+                format!("{name} exited successfully without a matching completion receipt"),
+                "unexpected failure for {args:?}",
+            );
+        }
+    }
+}
 
 fn diagnostic(ms: u64) -> Result<Observation> {
     Ok(Observation {

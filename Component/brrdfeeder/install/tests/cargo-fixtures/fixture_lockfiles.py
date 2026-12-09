@@ -83,22 +83,29 @@ def check_locks(refresh):
         path.write_bytes(data)
 
 
+def check():
+    try:
+        expected = {HERE / name / "Cargo.lock" for name in (MEMORY, SHUTDOWN)}
+        for path in sorted(HERE.rglob("Cargo.lock")):
+            if path not in expected:
+                return (f"unexpected fixture lockfile: {path}\n"
+                        "Only registered fixtures may have a Cargo.lock here. "
+                        "Remove the stray lockfile, or register the new fixture in this script "
+                        "and then run --refresh.")
+        check_locks(False)
+    except SystemExit as error:
+        print(error, file=sys.stderr)
+    except Exception:
+        traceback.print_exc()
+    else:
+        return None
+    return REMEDY
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--refresh", action="store_true", help="derive fixture locks from the workspace lock")
     if parser.parse_args().refresh:
         check_locks(True)
     else:
-        try:
-            expected = {HERE / name / "Cargo.lock" for name in (MEMORY, SHUTDOWN)}
-            for path in sorted(HERE.rglob("Cargo.lock")):
-                if path not in expected:
-                    raise SystemExit(f"unexpected fixture lockfile: {path}")
-            check_locks(False)
-        except SystemExit as error:
-            print(error, file=sys.stderr)
-        except Exception:
-            traceback.print_exc()
-        else:
-            raise SystemExit(0)
-        raise SystemExit(REMEDY)
+        raise SystemExit(check())

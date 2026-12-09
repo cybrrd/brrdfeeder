@@ -154,6 +154,9 @@ impl Snapshot {
 /// Replaced by a deterministic source in screen tests.
 pub trait SnapshotSource {
     fn snapshot(&mut self) -> Snapshot;
+    fn unit_report(&mut self) -> Vec<String> {
+        unit_report::read_local()
+    }
 }
 
 /// Binary MiB or GiB, always with one decimal place.
@@ -223,3 +226,4 @@ mod tests {
 }
 
 pub mod store;
+pub mod unit_report;

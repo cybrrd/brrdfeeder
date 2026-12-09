@@ -19,16 +19,20 @@ fn isolated_restart(name: &str, scenario: fn() -> Result<()>) -> Result<()> {
         std::fs::write(receipt, name)?;
         return Ok(());
     }
-    run_restart_child(name, &["--exact", name])
+    let dir = TempDir::new()?;
+    run_restart_child(name, &["--exact", name], &dir.path().join("completed"))
 }
 
-fn run_restart_child(name: &str, args: &[&str]) -> Result<()> {
-    let dir = TempDir::new()?;
-    let receipt = dir.path().join("completed");
+fn run_restart_child(name: &str, args: &[&str], receipt: &Path) -> Result<()> {
+    if let Err(error) = std::fs::remove_file(receipt)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(error.into());
+    }
     let output = std::process::Command::new(std::env::current_exe()?)
         .args(args)
         .env(CHILD, name)
-        .env(RECEIPT, &receipt)
+        .env(RECEIPT, receipt)
         .output()?;
     assert!(
         output.status.success(),
@@ -71,22 +75,30 @@ restart_tests!(
 );
 
 #[test]
-fn restart_parents_require_completion_receipts() {
+fn restart_parents_require_completion_receipts() -> Result<()> {
     for scenario in RESTART_SCENARIOS {
         let name = restart_filter(scenario);
-        for args in [
-            &["--exact", "writer_tests::not_a_real_test"][..],
-            &["--list"],
-            &["--help"],
+        for (args, stale_receipt) in [
+            (&["--exact", "writer_tests::not_a_real_test"][..], false),
+            (&["--list"][..], false),
+            (&["--help"][..], false),
+            (&["--help"][..], true),
         ] {
-            let error = run_restart_child(&name, args).expect_err("accepted an incomplete child");
+            let dir = TempDir::new()?;
+            let receipt = dir.path().join("completed");
+            if stale_receipt {
+                std::fs::write(&receipt, &name)?;
+            }
+            let error =
+                run_restart_child(&name, args, &receipt).expect_err("accepted an incomplete child");
             assert_eq!(
                 error.to_string(),
                 format!("{name} exited successfully without a matching completion receipt"),
-                "unexpected failure for {args:?}",
+                "unexpected failure for {name} {args:?} with stale_receipt={stale_receipt}",
             );
         }
     }
+    Ok(())
 }
 
 fn diagnostic(ms: u64) -> Result<Observation> {

@@ -11,7 +11,8 @@ brrd-core = { path = "../brrd-core" }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-rustix = { version = "1", features = ["time"] }
+rustix = { version = "1", features = ["time", "fs", "net"] }
+time = { version = "=0.3.55", features = ["parsing"] }
 signal-hook = "0.3"
 
 [dev-dependencies]

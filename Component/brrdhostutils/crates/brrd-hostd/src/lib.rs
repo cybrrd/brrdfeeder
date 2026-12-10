@@ -3,6 +3,7 @@
 //! Single-writer publication of unit-local observations. All readers use SQLite directly.
 #![forbid(unsafe_code)]
 mod budget;
+pub use budget::wal_budget_blocked;
 mod database;
 mod observation;
 mod retention;
@@ -250,32 +251,41 @@ impl Writer {
             Lifecycle::Running => (EventKind::InventoryComplete, "Writer running"),
             Lifecycle::Stopped => (EventKind::WriterStop, "Writer stopped"),
         };
-        let epoch = self
-            .rows
-            .get("coverage")
-            .into_iter()
-            .flatten()
-            .find(|r| r.get("covered_source") == Some(&json!("writer")))
-            .and_then(|r| r.get("epoch")?.as_u64())
-            .unwrap_or(0);
-        let epoch = if state == Lifecycle::Starting {
-            advance(epoch)?
-        } else {
-            epoch
+        let seq = advance(self.head.head_seq)?;
+        let interrupted = state == Lifecycle::Starting
+            && self.head.head_seq != 0
+            && self.head.lifecycle != Lifecycle::Stopped;
+        let mut coverage = self.coverage_row(Source::Writer)?;
+        if interrupted {
+            Self::open_gap(&mut coverage, seq);
+        }
+        if state == Lifecycle::Starting
+            || (state == Lifecycle::Running && coverage.coverage_state == CoverageState::Lost)
+        {
+            coverage.epoch = advance(coverage.epoch)?;
+        }
+        coverage.coverage_state = match state {
+            Lifecycle::Starting => CoverageState::Starting,
+            Lifecycle::Running => CoverageState::Observing,
+            Lifecycle::Stopped => CoverageState::Lost,
         };
-        let coverage = Coverage {
-            evidence: self.head.evidence.clone(),
-            covered_source: Source::Writer,
-            epoch,
-            coverage_state: match state {
-                Lifecycle::Starting => CoverageState::Starting,
-                Lifecycle::Running => CoverageState::Observing,
-                Lifecycle::Stopped => CoverageState::Lost,
-            },
-            last_positive_ms: (state == Lifecycle::Running).then_some(now.ms),
-            deadline_ms: Some(now.ms.saturating_add(LEASE_MS)),
-            gaps: vec![],
-        };
+        if state == Lifecycle::Running
+            && let Some((_, end @ None)) = coverage.gaps.last_mut()
+        {
+            *end = Some(seq - 1);
+        }
+        coverage.last_positive_ms = (state == Lifecycle::Running).then_some(now.ms);
+        coverage.deadline_ms = Some(now.ms.saturating_add(LEASE_MS));
+        let epoch = coverage.epoch;
+        let mut changes = vec![Mutation::Put(Box::new(Row::Coverage(coverage)))];
+        if interrupted {
+            // A blocked writer cannot leave a final marker. The start event is
+            // the first durable boundary at which the new incarnation can say so.
+            for source in [Source::Host, Source::Containers, Source::Engine] {
+                let row = self.lost_coverage(source, seq, now)?;
+                changes.push(Mutation::Put(Box::new(Row::Coverage(row))));
+            }
+        }
         let obs = Observation {
             kind,
             source: Source::Writer,
@@ -283,7 +293,7 @@ impl Writer {
             time: now,
             reason: reason.into(),
             detail: image(&json!({"covered_source":"writer","epoch":epoch}))?,
-            changes: vec![Mutation::Put(Box::new(Row::Coverage(coverage)))],
+            changes,
         };
         self.commit(&[obs], Some(state), now)
     }
@@ -301,7 +311,9 @@ impl Writer {
                         }
                     }
                     // The storage fault may still be active. Keep the notice for the next commit.
-                    let _ = self.flush_losses(now);
+                    if !wal_budget_blocked(error.as_ref()) {
+                        let _ = self.flush_losses(now);
+                    }
                 }
                 return Err(error);
             }
@@ -317,44 +329,84 @@ impl Writer {
         if self.pending_loss.is_empty() {
             return Ok(());
         }
+        self.commit_losses(
+            &self.pending_loss.clone(),
+            now,
+            now,
+            "Observation commit failed",
+        )
+    }
+    fn coverage_row(&self, source: Source) -> Result<Coverage> {
+        let name = serde_json::to_value(source)?;
+        let old = self
+            .rows
+            .get("coverage")
+            .into_iter()
+            .flatten()
+            .find(|r| r.get("covered_source") == Some(&name));
+        let mut row: Coverage = match old {
+            Some(row) => serde_json::from_value(serde_json::to_value(row)?)?,
+            None => Coverage {
+                evidence: self.head.evidence.clone(),
+                covered_source: source,
+                epoch: if source == Source::Writer { 0 } else { 1 },
+                coverage_state: CoverageState::Starting,
+                last_positive_ms: None,
+                deadline_ms: None,
+                gaps: vec![],
+            },
+        };
+        if row.evidence.boot_id != self.boot || row.evidence.writer_id != self.id {
+            row.last_positive_ms = None;
+        }
+        Ok(row)
+    }
+    fn open_gap(row: &mut Coverage, seq: u64) {
+        if !row.gaps.last().is_some_and(|g| g.1.is_none()) {
+            row.gaps.push((seq, None));
+        }
+    }
+    fn lost_coverage(&self, source: Source, seq: u64, since: Stamp) -> Result<Coverage> {
+        let mut row = self.coverage_row(source)?;
+        row.coverage_state = CoverageState::Lost;
+        row.deadline_ms = Some(since.ms);
+        row.evidence.valid_until_ms = None;
+        Self::open_gap(&mut row, seq);
+        Ok(row)
+    }
+    /// Write the interruption before collecting or publishing fresh source facts.
+    pub fn disclose_wal_gap(&mut self, since: Stamp, now: Stamp) -> Result<()> {
+        // While blocked, avoid rebuilding a transaction that cannot commit.
+        self.disk.before_commit(&self.db)?;
+        self.commit_losses(
+            &[
+                Source::Writer,
+                Source::Host,
+                Source::Containers,
+                Source::Engine,
+            ],
+            since,
+            now,
+            "Observation paused at WAL budget",
+        )
+    }
+    fn commit_losses(
+        &mut self,
+        sources: &[Source],
+        since: Stamp,
+        now: Stamp,
+        reason: &str,
+    ) -> Result<()> {
         let mut notices = Vec::new();
-        for (offset, source) in self.pending_loss.iter().enumerate() {
-            let name = serde_json::to_value(source)?;
-            let old = self
-                .rows
-                .get("coverage")
-                .into_iter()
-                .flatten()
-                .find(|r| r.get("covered_source") == Some(&name));
-            let mut coverage = match old {
-                Some(row) => serde_json::from_value(serde_json::to_value(row)?)?,
-                None => Coverage {
-                    evidence: self.head.evidence.clone(),
-                    covered_source: *source,
-                    epoch: 1,
-                    coverage_state: CoverageState::Starting,
-                    last_positive_ms: None,
-                    deadline_ms: None,
-                    gaps: vec![],
-                },
-            };
-            if coverage.evidence.boot_id != self.boot || coverage.evidence.writer_id != self.id {
-                coverage.last_positive_ms = None;
-            }
-            coverage.coverage_state = CoverageState::Lost;
-            coverage.deadline_ms = Some(now.ms);
-            coverage.evidence.valid_until_ms = None;
-            if !coverage.gaps.last().is_some_and(|g| g.1.is_none()) {
-                coverage
-                    .gaps
-                    .push((advance(self.head.head_seq + offset as u64)?, None));
-            }
+        for (offset, source) in sources.iter().enumerate() {
+            let seq = advance(self.head.head_seq + offset as u64)?;
+            let coverage = self.lost_coverage(*source, seq, since)?;
             notices.push(Observation {
                 kind: EventKind::SourceLost,
                 source: Source::Writer,
                 method: Method::Event,
-                time: now,
-                reason: "Observation commit failed".into(),
+                time: since,
+                reason: reason.into(),
                 detail: image(&json!({"covered_source":source,"epoch":coverage.epoch}))?,
                 changes: vec![Mutation::Put(Box::new(Row::Coverage(coverage)))],
             });

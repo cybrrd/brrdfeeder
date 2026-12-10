@@ -50,11 +50,11 @@ class Screen:
         return [''.join(row).rstrip() for row in self.cells]
 
 class PtyCase(unittest.TestCase):
-    def launch(self, args=None, env=None):
+    def launch(self, args=None, env=None, cwd=None):
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
         before = termios.tcgetattr(slave)
-        process = subprocess.Popen(args or [self.binary], stdin=slave, stdout=slave, stderr=slave,
+        process = subprocess.Popen(args or [self.binary], stdin=slave, stdout=slave, stderr=slave, cwd=cwd,
                                    env=dict(os.environ, TERM='xterm', **(env or {})))
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)

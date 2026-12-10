@@ -86,6 +86,7 @@ fn unavailable(path: &Path, error: StoreError) -> UnitReport {
 
     let reason = match error {
         StoreError::Absent => return never_run(),
+        StoreError::NotRegular => "the store path is not a regular file",
         StoreError::MissingWalSidecars => "required database sidecar files are missing",
         StoreError::Incompatible(_) => "unsupported store format or invalid contents",
         StoreError::Io(e) => match e.kind() {

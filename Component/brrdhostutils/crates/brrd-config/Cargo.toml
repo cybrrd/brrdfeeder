@@ -10,6 +10,7 @@ publish = false
 brrd-core = { path = "../brrd-core" }
 ratatui = "0.30"
 crossterm = "0.29"
+rustix = { version = "1", features = ["event"] }
 
 [dev-dependencies]
 insta = "~1.49"

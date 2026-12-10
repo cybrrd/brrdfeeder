@@ -186,11 +186,19 @@ func TestRealPodmanLifecycleAndPrune(t *testing.T) {
 	}
 	u.run = p
 	u.cfg.ConsoleURL = "http://" + addr
+	receipt := os.Getenv("BRRD_TEST_STORE_RECEIPT")
+	if receipt != "" {
+		if err := os.WriteFile(receipt, []byte("active\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	defer func() {
+		clean := true
 		for _, console := range []bool{false, true} {
 			// Stop synchronously before resetting the disposable store; otherwise
 			// conmon can still write its temporary files while the fixture cleans up.
 			if _, e := p.podman(console, "stop", "--all", "--time", "2"); e != nil {
+				clean = false
 				t.Error("isolated containers shutdown", e)
 			}
 		}
@@ -198,7 +206,13 @@ func TestRealPodmanLifecycleAndPrune(t *testing.T) {
 		// components before resetting either store's namespace bookkeeping.
 		for _, console := range []bool{false, true} {
 			if _, e := p.podman(console, "system", "reset", "--force"); e != nil {
+				clean = false
 				t.Error("isolated store cleanup", e)
+			}
+		}
+		if clean && receipt != "" {
+			if err := os.WriteFile(receipt, []byte("clean\n"), 0600); err != nil {
+				t.Error(err)
 			}
 		}
 	}()

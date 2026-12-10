@@ -85,6 +85,7 @@ ENTRIES = {
     'run-helper5-io-proofs': ('own-copy', ()),
     'run-policy-proofs': ('own-copy', ()),
     'run-rust-proofs': ('alone', ('loopback-ifindex', 'pty')),
+    'container-timeout': ('alone', ('containers',)),
     'gps-runtime-start': ('alone', ('containers',)),
     'ownership-image-packaging': ('alone', ('containers',)),
     'uninstall-wtmpdb': ('alone', ('containers',)),
@@ -100,7 +101,10 @@ ENTRIES = {
     'rfkill-boot-state': ('alone', ('containers',)),
     'blackbox-flush': ('alone', ('containers',)),
     'cargo-fixture-lockfiles': ('own-copy', ()),
-    'cargo-fixture-lockfile-diagnostics': ('own-copy', ()),
+    # Cargo reports package-cache contention on stderr; the clean diagnostic
+    # asserts that both output streams are empty. A private target is insufficient.
+    'cargo-fixture-lockfile-diagnostics': ('alone', ()),
+    'catalog-test-parallel': ('own-copy', ()),
     'catalog-test-capabilities': ('safe', ()),
 }
 

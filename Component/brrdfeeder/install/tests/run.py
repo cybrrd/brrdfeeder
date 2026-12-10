@@ -27,6 +27,7 @@ INSTALL = ROOT/'Component/brrdfeeder/install'
 RELEASE = ROOT/'Component/aviary/release-system'
 BASELINES = [
     'catalog/test-capabilities.py',
+    'catalog/test-parallel.py',
     'oauth-refresh/test-contract.py',
     'image-override/test-contract.py',
     'enrollment-refusal/test-contract.py',
@@ -83,14 +84,20 @@ MUTATIONS = [
     'ble-rfkill/run-proof.py',
 ]
 GROUPS = ('installer', 'go', 'rust', 'mutations', 'containers')
-p = argparse.ArgumentParser(description=__doc__)
+p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
 p.add_argument('--group', choices=(*GROUPS, 'all'), default='all')
 p.add_argument('--out', type=Path)
 p.add_argument('--list', action='store_true')
-p.add_argument('--list-json', action='store_true', help='list commands and resource requirements as JSON')
+p.add_argument('--list-json', '--json', action='store_true', help='list commands and resource requirements as JSON')
 p.add_argument('--have', help='comma-separated capabilities (default: all)')
 p.add_argument('--runnable-only', action='store_true', help='exclude entries with missing capabilities')
+p.add_argument('--jobs', type=int, default=1, help='maximum concurrent entries')
+p.add_argument('--entry', action='append', help='select a named catalog entry (repeatable)')
 args = p.parse_args()
+if args.jobs < 1:
+    p.error('--jobs must be positive')
+entries = []
+seen = set()
 have = CAPABILITIES if args.have is None else set(filter(None, args.have.split(',')))
 if have - CAPABILITIES:
     p.error('unknown capabilities: ' + ', '.join(sorted(have - CAPABILITIES)))
@@ -112,13 +119,16 @@ env['INSTALLER_PROOF_OUT'] = str(out/'screens')
 Path(env['P0_EVIDENCE']).mkdir(exist_ok=True)
 
 def run(name, command, cwd=ROOT, timeout=1800):
+    seen.add(name)
+    if args.entry and name not in args.entry:
+        return
     kind, labels = requirements(name, command)
     missing = sorted(set(labels) - have)
     if missing and args.runnable_only:
         excluded.append(f'{name}: {", ".join(missing)}')
         return
     if args.list_json:
-        argv = [str(arg).replace(str(ROOT) + '/', '').replace(str(out) + '/', '$OUT/')
+        argv = [str(arg).replace(str(ROOT) + '/', '').replace(str(ROOT) + ':', '.:').replace(str(out) + '/', '$OUT/')
                 for arg in command]
         if argv[0] == sys.executable:
             argv[0] = 'python3'
@@ -128,9 +138,16 @@ def run(name, command, cwd=ROOT, timeout=1800):
     if args.list:
         print(name+': '+' '.join(map(str,command)))
         return
+    if args.jobs > 1:
+        entries.append(dict(name=name, command=list(map(str, command)), cwd=str(cwd),
+                            timeout=timeout, root=str(ROOT), out=str(out), missing=missing,
+                            kind=kind, labels=labels))
+        return
     current = dict(env, D44_EVIDENCE_DIR=str(out/name))
     start = time.monotonic()
-    if missing:
+    if '$TEST_OS_IMAGE' in command and not missing:
+        code, output = 1, 'Missing TEST_OS_IMAGE for container fixture\n'
+    elif missing:
         code, output = 1, 'Missing capabilities: ' + ', '.join(missing) + '\n'
     else:
         try:
@@ -138,16 +155,21 @@ def run(name, command, cwd=ROOT, timeout=1800):
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                text=True, timeout=timeout)
             output, code = r.stdout, r.returncode
+        except OSError as error:
+            output, code = f'Cannot start contract: {error}\n', 1
         except subprocess.TimeoutExpired as e:
             output = e.stdout or b''
             if isinstance(output, bytes): output = output.decode(errors='replace')
             output += '\nHARNESS TIMEOUT\n'
             code = 124
+    record(name, code, output, time.monotonic() - start)
+
+def record(name, code, output, seconds):
     (out/(name+'.log')).write_text(output)
     skips = re.findall(r'^--- SKIP: (\S+)|^test .* \.\.\. ignored|^.* \.\.\. skipped (.*)', output, re.M)
     # Native Rust has two explicitly broker-dependent ignored tests; container
     # integration is opt-in in Go. Neither is misreported as an offline pass.
-    row = dict(name=name, exit=code, seconds=round(time.monotonic()-start,2),
+    row = dict(name=name, exit=code, seconds=round(seconds,2),
                python_tests=[int(n) for n in re.findall(r'Ran (\d+) tests?',output)],
                go_passes=len(re.findall(r'^--- PASS:',output,re.M)),
                skips=skips, rust_results=re.findall(r'^test result:.*',output,re.M))
@@ -197,11 +219,10 @@ for group in groups:
         for name in ('run-go-proofs','run-rework-proofs','run-helper5-io-proofs','run-policy-proofs','run-rust-proofs'):
             run(name,[sys.executable,RELEASE/'tests'/(name+'.py')],timeout=3600)
     elif group == 'containers':
+        run('container-timeout',[sys.executable,HERE/'catalog/container_timeout.py'])
         run('gps-runtime-start',[sys.executable,HERE/'gps-runtime/test-container.py'])
         run('ownership-image-packaging',[sys.executable,HERE/'ownership/check-images.py'])
         image = os.environ.get('TEST_OS_IMAGE')
-        if not image and 'containers' in have and not (args.list or args.list_json):
-            p.error('containers requires TEST_OS_IMAGE: an immutable, prebuilt disposable OS fixture')
         image = image or '$TEST_OS_IMAGE'
         base = ['podman','run','--rm','--pull=never','--network=none','-v',str(ROOT)+':/repo:ro',
                 '-e','PYTHONDONTWRITEBYTECODE=1']
@@ -223,6 +244,20 @@ for group in groups:
                            ('rfkill-boot-state','D8_INSTALLER_TEST_CONTAINER'),
                            ('blackbox-flush','D8_INSTALLER_TEST_CONTAINER')]:
             run(name,base+['-e',guard+'=1',image,'bash','/repo/Component/aviary/tools/test-'+name+'.sh'])
+if args.entry and set(args.entry) - seen:
+    p.error('unknown entries: ' + ', '.join(sorted(set(args.entry) - seen)))
+if entries:
+    import parallel
+
+    def execute(entry):
+        start = time.monotonic()
+        result = parallel.execute(entry, env)
+        entry['seconds'] = time.monotonic() - start
+        return result
+
+    for entry, result in parallel.batches(entries, args.jobs, execute):
+        code, output, _ = result
+        record(entry['name'], code, output, entry.get('seconds', 0))
 if args.list_json:
     print(json.dumps(listing, indent=2))
 if args.runnable_only:

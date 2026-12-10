@@ -16,6 +16,7 @@
 //! }
 //! ```
 
+pub mod catalogue;
 mod host;
 pub use host::SystemReader;
 use std::time::{SystemTime, UNIX_EPOCH};

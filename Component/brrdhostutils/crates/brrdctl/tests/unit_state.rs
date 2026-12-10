@@ -484,3 +484,28 @@ fn unit_exit_status_and_streams() -> Result<()> {
     assert!(normal.stderr.is_empty());
     Ok(())
 }
+
+#[test]
+fn refusal_names_path_and_plain_reason_in_both_displays() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("unit.db");
+    let verify = |reason: &str| -> Result<()> {
+        let message = format!("Unit state: Unavailable ({}): {reason}", path.display());
+        let lines = compare_exit("refusal", &path, clock(10), &[&message], 3)?;
+        assert_eq!(lines, format!("{message}\nLast writer witness: unknown\n"));
+        Ok(())
+    };
+    std::fs::write(&path, b"not a database file")?;
+    verify("not a database file")?;
+    std::fs::remove_file(&path)?;
+    let w = Writer::open(&path, "boot-A", "refusal", stamp(1), Limits::default())?;
+    w.stop(stamp(2))?;
+    std::fs::remove_file(dir.path().join("unit.db-wal"))?;
+    verify("required database sidecar files are missing")?;
+    let status = std::process::Command::new("python3").args(["-c",
+        "import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.execute('PRAGMA journal_mode=DELETE'); db.execute('ALTER TABLE slots RENAME COLUMN next_action TO unexpected'); db.close()"])
+        .arg(&path).status()?;
+    assert!(status.success());
+    verify("unsupported store format or invalid contents")?;
+    Ok(())
+}

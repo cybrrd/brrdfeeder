@@ -27,11 +27,11 @@ pub fn read_local() -> UnitReport {
         .unwrap_or_else(|| PathBuf::from("/var/lib/brrd-hostd/state.db"));
     let snapshot = match Reader::open(&path).and_then(|mut r| r.snapshot()) {
         Ok(s) => s,
-        Err(e) => return unavailable(e),
+        Err(e) => return unavailable(&path, e),
     };
     let boot = match std::fs::read_to_string("/proc/sys/kernel/random/boot_id") {
         Ok(b) => b,
-        Err(e) => return unavailable(StoreError::Io(e)),
+        Err(_) => return refused(&path, "cannot read the current boot identity"),
     };
     let now = clock_gettime(ClockId::Boottime);
     let ms = now.tv_sec as u64 * 1000 + now.tv_nsec as u64 / 1_000_000;
@@ -59,21 +59,50 @@ pub fn read_local() -> UnitReport {
 pub fn read_at(path: &Path, clock: Clock<'_>) -> UnitReport {
     match Reader::open(path).and_then(|mut r| r.snapshot()) {
         Ok(s) => render(&s, clock),
-        Err(e) => unavailable(e),
+        Err(e) => unavailable(path, e),
     }
 }
 
-fn unavailable(e: StoreError) -> UnitReport {
-    if matches!(e, StoreError::Absent) {
-        return UnitReport::Report(vec![
-            "Unit state: Store absent (observer has never run here)".into(),
-            "Last writer witness: unknown".into(),
-        ]);
-    }
-    UnitReport::Refused(vec![
-        format!("Unit state: Unavailable ({})", plain_label(&e.to_string())),
+fn never_run() -> UnitReport {
+    UnitReport::Report(vec![
+        "Unit state: Store absent (observer has never run here)".into(),
         "Last writer witness: unknown".into(),
     ])
+}
+
+fn refused(path: &Path, reason: &str) -> UnitReport {
+    UnitReport::Refused(vec![
+        format!(
+            "Unit state: Unavailable ({}): {reason}",
+            plain_label(&path.to_string_lossy())
+        ),
+        "Last writer witness: unknown".into(),
+    ])
+}
+
+fn unavailable(path: &Path, error: StoreError) -> UnitReport {
+    use rusqlite::ErrorCode;
+    use std::io::ErrorKind;
+
+    let reason = match error {
+        StoreError::Absent => return never_run(),
+        StoreError::MissingWalSidecars => "required database sidecar files are missing",
+        StoreError::Incompatible(_) => "unsupported store format or invalid contents",
+        StoreError::Io(e) => match e.kind() {
+            ErrorKind::PermissionDenied => "permission denied",
+            ErrorKind::IsADirectory => "the store path is a directory",
+            ErrorKind::NotADirectory => "a path component is not a directory",
+            _ => "cannot read the store file",
+        },
+        StoreError::Sql(e) => match e.sqlite_error_code() {
+            Some(ErrorCode::NotADatabase) => "not a database file",
+            Some(ErrorCode::DatabaseCorrupt) => "the database is damaged",
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => "the database is busy",
+            Some(ErrorCode::CannotOpen) => "cannot open the database or its sidecar files",
+            _ => "cannot read the stored observations",
+        },
+    };
+    refused(path, reason)
 }
 
 fn value(v: Option<impl Display>) -> String {
@@ -102,7 +131,7 @@ fn witness(lines: &mut Vec<String>, e: &Evidence, freshness: Freshness, clock: C
 
 fn render(s: &Snapshot, clock: Clock<'_>) -> UnitReport {
     let Some(w) = s.history_window.first() else {
-        return unavailable(StoreError::Absent);
+        return never_run();
     };
     let status = s.writer_status(clock);
     let mut lines = vec![

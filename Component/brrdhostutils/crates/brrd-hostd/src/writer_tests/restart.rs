@@ -138,11 +138,19 @@ pub(super) fn rebooted_receiver_needs_new_inventory_and_counter() -> Result<()> 
     let mut gps = s.slots.into_iter().find(|r| r.slot == Slot::Gps).unwrap();
     gps.state = SlotState::Active;
     gps.engine_gen = Some(7);
-    let host = s
+    let mut host = s
         .coverage
         .into_iter()
         .find(|r| r.covered_source == Source::Host)
         .unwrap();
+    assert_eq!(host.coverage_state, CoverageState::Lost);
+    assert!(host.gaps.last().is_some_and(|gap| gap.1.is_none()));
+    // This synthetic observation positively reconfirms the sources in W2.
+    host.coverage_state = CoverageState::Observing;
+    host.epoch += 1;
+    host.last_positive_ms = Some(12000);
+    host.deadline_ms = Some(12000 + LEASE_MS);
+    host.gaps.last_mut().unwrap().1 = Some(w.head().head_seq);
     let mut engine = host.clone();
     engine.covered_source = Source::Engine;
     let old = Observation {
@@ -196,7 +204,15 @@ pub(super) fn rebooted_receiver_needs_new_inventory_and_counter() -> Result<()> 
     gps.model_key = None;
     gps.binding_gen = None;
     gps.engine_gen = None;
-    let mut host = host;
+    let mut host = f
+        .read()?
+        .coverage
+        .into_iter()
+        .find(|r| r.covered_source == Source::Host)
+        .unwrap();
+    assert_eq!(host.coverage_state, CoverageState::Lost);
+    host.coverage_state = CoverageState::Observing;
+    host.gaps.last_mut().unwrap().1 = Some(w.head().head_seq);
     host.last_positive_ms = Some(2);
     host.deadline_ms = Some(2 + LEASE_MS);
     host.epoch += 1;

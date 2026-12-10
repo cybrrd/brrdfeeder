@@ -23,6 +23,7 @@ pub const LEASE_MS: u64 = 60_000;
 pub const HISTORY_BYTES: u64 = 4 * 1024 * 1024;
 pub const HISTORY_AGE_S: u64 = 30 * 24 * 3600;
 pub const BATCH_RECORDS: usize = 32;
+pub const WAL_RETRY_MS: u64 = 1_000;
 pub const BATCH_MS: u64 = 250;
 pub const REPORT_INTERVALS: u64 = 3;
 

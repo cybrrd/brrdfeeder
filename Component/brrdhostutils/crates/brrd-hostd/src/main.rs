@@ -3,8 +3,8 @@
 #![forbid(unsafe_code)]
 mod observer;
 mod watch;
-use brrd_core::store::{Method, RECONCILE_MS};
-use brrd_hostd::{Limits, Result, Stamp, Writer, new_token};
+use brrd_core::store::{BATCH_MS, Method, RECONCILE_MS, WAL_RETRY_MS};
+use brrd_hostd::{Limits, Result, Stamp, Writer, new_token, wal_budget_blocked};
 use rustix::time::{ClockId, clock_gettime};
 use signal_hook::{
     consts::{SIGINT, SIGTERM},
@@ -43,7 +43,60 @@ fn main() -> Result<()> {
         }
     });
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
-    let mut writer = Writer::open(&path, boot.trim(), &new_token()?, now(), Limits::default())?;
+    let id = new_token()?;
+    let mut writer = loop {
+        match Writer::open(&path, boot.trim(), &id, now(), Limits::default()) {
+            Ok(w) => break w,
+            Err(e) if wal_budget_blocked(e.as_ref()) => {
+                if stopping(&stop, WAL_RETRY_MS) {
+                    return Ok(());
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    loop {
+        match observe(&mut writer, &stop) {
+            Ok(()) => break,
+            Err(e) if wal_budget_blocked(e.as_ref()) => {
+                let since = now();
+                loop {
+                    let stopping = stopping(&stop, WAL_RETRY_MS);
+                    match writer.disclose_wal_gap(since, now()) {
+                        Ok(()) if stopping => return finish(writer),
+                        Ok(()) => break,
+                        Err(e) if wal_budget_blocked(e.as_ref()) => {
+                            if stopping {
+                                return Ok(());
+                            }
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                // All watch queues and partial observations are dropped. The next
+                // pass subscribes, scans and reads each live source anew.
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    finish(writer)
+}
+
+fn finish(writer: Writer) -> Result<()> {
+    match writer.stop(now()) {
+        Err(e) if wal_budget_blocked(e.as_ref()) => Ok(()),
+        result => result,
+    }
+}
+
+fn stopping(stop: &mpsc::Receiver<()>, delay_ms: u64) -> bool {
+    !matches!(
+        stop.recv_timeout(Duration::from_millis(delay_ms)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    )
+}
+
+fn observe(writer: &mut Writer, stop: &mpsc::Receiver<()>) -> Result<()> {
     let mut sources = observer::LinuxStatus;
     let mut watch = watch::Watch::new(Path::new(observer::STATUS));
     let mut host = observer::Host::default();
@@ -67,14 +120,14 @@ fn main() -> Result<()> {
         let mapping_hints = [link_watch.changed(), transport_watch.changed()];
         let stamp = now();
         let full = stamp.ms >= next;
-        let inventory_changed = host.observe(&mut writer, full, now)?;
+        let inventory_changed = host.observe(writer, full, now)?;
         if full
             || inventory_changed
             || mapping_hints.iter().any(Option::is_some)
             || unit_hints.iter().any(Option::is_some)
         {
             let engine = observer::units(
-                &mut writer,
+                writer,
                 &mut sources,
                 unit_hints.map(|hint| hint.unwrap_or(Method::Reconcile)),
                 now,
@@ -83,7 +136,7 @@ fn main() -> Result<()> {
                 || unit_hints.contains(&Some(Method::Event))
                 || (!full && inventory_changed);
             host.mapping(
-                &mut writer,
+                writer,
                 engine.as_ref(),
                 if on_event {
                     Method::Event
@@ -95,7 +148,7 @@ fn main() -> Result<()> {
         }
         if full || status_changed.is_some() {
             observer::import(
-                &mut writer,
+                writer,
                 &mut sources,
                 status_changed.unwrap_or(Method::Reconcile),
                 now,
@@ -105,12 +158,8 @@ fn main() -> Result<()> {
             writer.running(now())?;
             next = stamp.ms.saturating_add(RECONCILE_MS);
         }
-        if !matches!(
-            stop.recv_timeout(Duration::from_millis(brrd_core::store::BATCH_MS)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ) {
-            break;
+        if stopping(stop, BATCH_MS) {
+            return Ok(());
         }
     }
-    writer.stop(now())
 }

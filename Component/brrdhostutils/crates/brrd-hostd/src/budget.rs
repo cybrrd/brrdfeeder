@@ -3,6 +3,23 @@
 use super::*;
 use std::path::PathBuf;
 
+#[derive(Debug)]
+struct PinnedWal;
+impl std::fmt::Display for PinnedWal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("reader pins the WAL at its disk budget")
+    }
+}
+impl std::error::Error for PinnedWal {}
+
+/// Other I/O refusals, including unrelated WouldBlock errors, remain fatal.
+pub fn wal_budget_blocked(error: &(dyn std::error::Error + 'static)) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .and_then(std::io::Error::get_ref)
+        .is_some_and(|cause| cause.is::<PinnedWal>())
+}
+
 /// Reserve the SQLite WAL index, a bounded main file and space for a complete
 /// transaction even if a reader pins the current WAL end mark. With page spill
 /// disabled SQLite writes each dirty page at most once at commit.
@@ -45,13 +62,29 @@ impl DiskBudget {
         if len >= self.checkpoint_at {
             let busy: i64 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
             if busy != 0 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::WouldBlock,
-                    "reader pins the WAL at its disk budget",
-                )
-                .into());
+                return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, PinnedWal).into());
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_budget_refusal_is_retryable() {
+        use std::io::{Error, ErrorKind};
+        assert!(wal_budget_blocked(&Error::new(
+            ErrorKind::WouldBlock,
+            PinnedWal
+        )));
+        assert!(!wal_budget_blocked(&Error::new(
+            ErrorKind::WouldBlock,
+            "other caller"
+        )));
+        assert!(!wal_budget_blocked(&Error::from(
+            ErrorKind::PermissionDenied
+        )));
     }
 }

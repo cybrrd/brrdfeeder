@@ -56,6 +56,7 @@ impl MappingSource for Link {
             alias: true,
             runtime: true,
             rules: vec!["99-fixture.rules".into()],
+            same_host_node: self.held,
             holder: engine
                 .filter(|u| self.held && u.runtime == Runtime::Running)
                 .and_then(|u| u.invocation.clone()),
@@ -80,7 +81,7 @@ fn inventory_race_and_recovery() -> Result<()> {
         ]]),
         ..Default::default()
     };
-    inv.observe(&mut w, &mut bus, true, stamp(10000))?;
+    inv.observe(&mut w, &mut bus, true, || stamp(10000))?;
     let first = snapshot(&dir)?;
     assert_eq!(first.devices.len(), 2);
     assert_eq!(
@@ -92,10 +93,10 @@ fn inventory_race_and_recovery() -> Result<()> {
         1
     );
     let mut link = Link { held: false };
-    mapping::project(&mut w, &mut link, None, Method::Reconcile, stamp(10000))?;
+    mapping::project(&mut w, &mut link, None, Method::Reconcile, || stamp(10000))?;
     bus.scan = vec![bridge(4)];
     bus.fail = true;
-    inv.observe(&mut w, &mut bus, true, stamp(55000))?;
+    inv.observe(&mut w, &mut bus, true, || stamp(55000))?;
     let gap = snapshot(&dir)?;
     assert_eq!(gap.devices, first.devices);
     assert_eq!(
@@ -107,7 +108,7 @@ fn inventory_race_and_recovery() -> Result<()> {
         CoverageState::Lost
     );
     bus.fail = false;
-    inv.observe(&mut w, &mut bus, false, stamp(55001))?;
+    inv.observe(&mut w, &mut bus, false, || stamp(55001))?;
     let s = snapshot(&dir)?;
     let missed: Vec<_> = s
         .events
@@ -134,8 +135,8 @@ fn inventory_race_and_recovery() -> Result<()> {
     );
     assert_eq!(s.devices.len(), 1);
     bus.scan.push(puck());
-    inv.observe(&mut w, &mut bus, true, stamp(100001))?;
-    inv.observe(&mut w, &mut bus, true, stamp(145001))?;
+    inv.observe(&mut w, &mut bus, true, || stamp(100001))?;
+    inv.observe(&mut w, &mut bus, true, || stamp(145001))?;
     let s = snapshot(&dir)?;
     assert_eq!(s.devices.len(), 2);
     assert_eq!(
@@ -160,10 +161,12 @@ fn peripheral_and_shared_bridge() -> Result<()> {
         scan: vec![puck()],
         ..Default::default()
     };
-    inv.observe(&mut w, &mut bus, true, stamp(10000))?;
+    inv.observe(&mut w, &mut bus, true, || stamp(10000))?;
     let mut link = Link { held: true };
     let unit = src.unit(ContainerName::Engine)?;
-    mapping::project(&mut w, &mut link, Some(&unit), Method::Event, stamp(10000))?;
+    mapping::project(&mut w, &mut link, Some(&unit), Method::Event, || {
+        stamp(10000)
+    })?;
     let before = snapshot(&dir)?;
     for usb in [
         Usb {
@@ -183,8 +186,10 @@ fn peripheral_and_shared_bridge() -> Result<()> {
     ] {
         bus.pending.push(Change { usb, add: true });
     }
-    inv.observe(&mut w, &mut bus, false, stamp(11000))?;
-    mapping::project(&mut w, &mut link, Some(&unit), Method::Event, stamp(11000))?;
+    inv.observe(&mut w, &mut bus, false, || stamp(11000))?;
+    mapping::project(&mut w, &mut link, Some(&unit), Method::Event, || {
+        stamp(11000)
+    })?;
     let s = snapshot(&dir)?;
     assert_eq!(s.devices.len(), 5);
     assert_eq!(
@@ -215,41 +220,29 @@ fn legacy_mapping() -> Result<()> {
         ..Default::default()
     };
     let mut inv = Inventory::default();
-    inv.observe(&mut w, &mut bus, true, stamp(10000))?;
-    let engine = units(&mut w, &mut src, Method::Event, stamp(10000))?;
+    inv.observe(&mut w, &mut bus, true, || stamp(10000))?;
+    let engine = units(&mut w, &mut src, [Method::Event; 2], || stamp(10000))?;
     let mut link = Link { held: false };
-    mapping::project(
-        &mut w,
-        &mut link,
-        engine.as_ref(),
-        Method::Event,
-        stamp(10000),
-    )?;
+    mapping::project(&mut w, &mut link, engine.as_ref(), Method::Event, || {
+        stamp(10000)
+    })?;
     let s = snapshot(&dir)?;
     let slot = &s.slots[0];
     assert!(slot.engine_gen.is_none());
     assert!(slot.mapped_gen.is_some() && slot.selection == Selection::Legacy);
     assert!(slot.evidence.reason.contains("99-fixture.rules"));
     link.held = true;
-    mapping::project(
-        &mut w,
-        &mut link,
-        engine.as_ref(),
-        Method::Event,
-        stamp(10100),
-    )?;
-    import(&mut w, &mut src, Method::Event, stamp(10100))?;
+    mapping::project(&mut w, &mut link, engine.as_ref(), Method::Event, || {
+        stamp(10100)
+    })?;
+    import(&mut w, &mut src, Method::Event, || stamp(10100))?;
     let before = snapshot(&dir)?;
     assert!(before.slots[0].engine_gen.is_some() && before.slots[0].state == SlotState::Active);
     src.engine = Runtime::Stopped;
-    let engine = units(&mut w, &mut src, Method::Event, stamp(10200))?;
-    mapping::project(
-        &mut w,
-        &mut link,
-        engine.as_ref(),
-        Method::Event,
-        stamp(10200),
-    )?;
+    let engine = units(&mut w, &mut src, [Method::Event; 2], || stamp(10200))?;
+    mapping::project(&mut w, &mut link, engine.as_ref(), Method::Event, || {
+        stamp(10200)
+    })?;
     let after = snapshot(&dir)?;
     let clock = Clock {
         boot: "B",
@@ -309,16 +302,16 @@ fn observer_write_boundary() -> Result<()> {
         scan: vec![puck()],
         ..Default::default()
     };
-    Inventory::default().observe(&mut w, &mut bus, true, stamp(10100))?;
-    let engine = units(&mut w, &mut src, Method::Event, stamp(10100))?;
+    Inventory::default().observe(&mut w, &mut bus, true, || stamp(10100))?;
+    let engine = units(&mut w, &mut src, [Method::Event; 2], || stamp(10100))?;
     mapping::project(
         &mut w,
         &mut Link { held: true },
         engine.as_ref(),
         Method::Event,
-        stamp(10100),
+        || stamp(10100),
     )?;
-    import(&mut w, &mut src, Method::Event, stamp(10100))?;
+    import(&mut w, &mut src, Method::Event, || stamp(10100))?;
     w.stop(stamp(11000))?;
     holder.write_all(b"ok")?;
     let mut data = [0; 2];
@@ -343,5 +336,119 @@ fn observer_write_boundary() -> Result<()> {
     }
     assert!(writes > 0);
     assert_eq!(fs::read(rule)?, b"legacy rule");
+    Ok(())
+}
+#[test]
+fn frozen_sample_with_witnessed_holder() -> Result<()> {
+    let (dir, mut w, mut src) = fixture()?;
+    let mut bus = BusSource {
+        scan: vec![puck()],
+        ..Default::default()
+    };
+    let mut inv = Inventory::default();
+    let mut link = Link { held: true };
+    let mut attachment = None;
+    for (ms, written) in [
+        (10000, "1970-01-01T00:00:10Z"),
+        (86_410_000, "1970-01-02T00:00:10Z"),
+    ] {
+        w.running(stamp(ms))?;
+        inv.observe(&mut w, &mut bus, true, || stamp(ms))?;
+        let engine = units(&mut w, &mut src, [Method::Reconcile; 2], || stamp(ms))?;
+        mapping::project(
+            &mut w,
+            &mut link,
+            engine.as_ref(),
+            Method::Reconcile,
+            || stamp(ms),
+        )?;
+        src.report = serde_json::to_vec(&payload(written))?;
+        import(&mut w, &mut src, Method::Event, || stamp(ms))?;
+        let s = snapshot(&dir)?;
+        let gps = &s.slots[0];
+        assert_eq!(gps.state, SlotState::Active);
+        assert!(gps.engine_gen.is_some() && gps.attachment.is_some());
+        if let Some(previous) = attachment {
+            assert_eq!(gps.attachment, Some(previous));
+        }
+        attachment = gps.attachment;
+        let reading = &s.receiver_status[0];
+        assert_eq!(reading.sensor_state, Some(SensorState::Degraded));
+        assert!(
+            reading
+                .evidence
+                .reason
+                .contains("engine reports stale position")
+        );
+        if ms > 10000 {
+            let clock = Clock {
+                boot: "B",
+                ms,
+                trusted_utc_ms: Some(ms as i64),
+            };
+            assert_eq!(reading.sample_utc_ms, Some(10000));
+            assert_eq!(
+                s.receiver_freshness(Some(reading), reading.hdop.is_some(), true, clock)
+                    .label(),
+                "Last known"
+            );
+            assert_eq!(
+                s.receiver_freshness(
+                    Some(reading),
+                    reading.satellites_used.is_some(),
+                    true,
+                    clock
+                )
+                .label(),
+                "Last known"
+            );
+            assert_eq!(s.slot_freshness(Some(gps), clock), Freshness::Current);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn recycled_device_number_cannot_confirm_use() -> Result<()> {
+    struct ContainerOnly;
+    impl MappingSource for ContainerOnly {
+        fn mapping(&mut self, engine: Option<&Unit>) -> Result<Mapping> {
+            let mut m = Link { held: true }.mapping(engine)?;
+            m.same_host_node = false;
+            Ok(m)
+        }
+    }
+    let (dir, mut w, mut src) = fixture()?;
+    Inventory::default().observe(
+        &mut w,
+        &mut BusSource {
+            scan: vec![puck()],
+            ..Default::default()
+        },
+        true,
+        || stamp(10000),
+    )?;
+    let engine = src.unit(ContainerName::Engine)?;
+    mapping::project(
+        &mut w,
+        &mut ContainerOnly,
+        Some(&engine),
+        Method::Event,
+        || stamp(10000),
+    )?;
+    let s = snapshot(&dir)?;
+    assert!(s.slots[0].engine_gen.is_none());
+    assert!(
+        s.slots[0]
+            .evidence
+            .reason
+            .contains("Engine holds mapped port")
+    );
+    assert!(
+        s.slots[0]
+            .evidence
+            .reason
+            .contains("attachment unconfirmed")
+    );
     Ok(())
 }

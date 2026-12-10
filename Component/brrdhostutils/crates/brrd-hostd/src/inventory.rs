@@ -63,7 +63,7 @@ impl Inventory {
         w: &mut Writer,
         src: &mut impl InventorySource,
         full: bool,
-        now: Stamp,
+        clock: impl Fn() -> Stamp,
     ) -> Result<bool> {
         let recover = !self.subscribed;
         let result = (|| -> Result<_> {
@@ -79,6 +79,7 @@ impl Inventory {
             let events = src.drain()?;
             Ok((scan, events))
         })();
+        let now = clock();
         let Ok((scan, events)) = result else {
             self.subscribed = false;
             let lost = stored::<Coverage>(w, "coverage")?.into_iter().any(|c| {

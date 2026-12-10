@@ -109,3 +109,22 @@ impl InventorySource for LinuxUsb {
         Err("notification backlog exceeds observation limit".into())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn kernel_usb_event_shape() -> Result<()> {
+        let wire=b"add@/devices/usb1/1-2\0ACTION=add\0DEVTYPE=usb_device\0SUBSYSTEM=usb\0PRODUCT=10c4/ea60/100\0BUSNUM=001\0DEVNUM=003\0";
+        let event = decode(wire)?.unwrap();
+        assert!(event.add);
+        assert_eq!(event.usb.descriptor(), "USB 001/003 10c4:ea60");
+        assert!(
+            decode(b"DEVTYPE=usb_interface\0SUBSYSTEM=usb\0")
+                .unwrap()
+                .is_none()
+        );
+        assert!(decode(b"DEVTYPE=usb_device\0SUBSYSTEM=usb\0ACTION=remove\0").is_err());
+        Ok(())
+    }
+}

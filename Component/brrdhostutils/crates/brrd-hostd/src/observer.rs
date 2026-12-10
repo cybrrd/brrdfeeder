@@ -129,13 +129,13 @@ pub(crate) fn import(
     w: &mut Writer,
     src: &mut impl StatusSources,
     method: Method,
-    now: Stamp,
+    clock: impl Fn() -> Stamp,
 ) -> Result<()> {
-    let reading = src
-        .report()
-        .and_then(|b| report::parse(&b, w.head().evidence.clone(), now));
+    let bytes = src.report();
+    let now = clock();
+    let reading = bytes.and_then(|b| report::parse(&b, w.head().evidence.clone(), now));
     let mut events = vec![coverage(w, Source::Engine, reading.is_ok(), method, now)?];
-    if let Ok(mut r) = reading {
+    if let Ok((mut r, stale_position)) = reading {
         let old = stored::<ReceiverStatus>(w, "receiver_status")?
             .into_iter()
             .find(|s| s.binding_gen == 0);
@@ -145,18 +145,32 @@ pub(crate) fn import(
                 && old.sample_utc_ms == r.sample_utc_ms
                 && old.report_utc_ms < r.report_utc_ms
         });
-        let reason = if frozen {
+        let mut reason = if frozen {
             "Measurements have not advanced since the last successful sample"
         } else {
             "Engine report; receiver unconfirmed"
-        };
+        }
+        .to_string();
+        if stale_position {
+            reason.push_str("; engine reports stale position");
+        }
+        if r.satellites_used == Some(0) || r.hdop == Some(0.0) {
+            reason.push_str("; reported zero has uncertain validity");
+        }
         // A repeated read retains the original import time and provenance.
         if let Some(old) = old.as_ref()
             && old.evidence.writer_id == w.head().evidence.writer_id
         {
             r.import_ms = old.import_ms;
+            let deadline = r.evidence.valid_until_ms;
             r.evidence = old.evidence.clone();
-            if *old == r {
+            r.evidence.valid_until_ms = deadline;
+            let same_position = old
+                .evidence
+                .reason
+                .contains("engine reports stale position")
+                == stale_position;
+            if *old == r && same_position {
                 return w.publish(&events, now);
             }
         }
@@ -184,7 +198,7 @@ pub(crate) fn import(
             Source::Engine,
             method,
             now,
-            reason,
+            &reason,
             detail,
             vec![put(Row::Receiver(r))],
         )?);
@@ -195,15 +209,19 @@ pub(crate) fn import(
 pub(crate) fn units(
     w: &mut Writer,
     src: &mut impl StatusSources,
-    method: Method,
-    now: Stamp,
+    methods: [Method; 2],
+    clock: impl Fn() -> Stamp,
 ) -> Result<Option<Unit>> {
     let previous = stored::<Container>(w, "containers")?;
     let mut changes = Vec::new();
     let mut engine = None;
     let mut observed = false;
-    for name in [ContainerName::Engine, ContainerName::Brrdhouse] {
+    for (name, method) in [ContainerName::Engine, ContainerName::Brrdhouse]
+        .into_iter()
+        .zip(methods)
+    {
         let unit = src.unit(name).ok();
+        let now = clock();
         observed |= unit.is_some();
         let mut evidence = w.head().evidence.clone();
         evidence.valid_until_ms = None;
@@ -258,7 +276,21 @@ pub(crate) fn units(
             engine = unit;
         }
     }
-    changes.insert(0, coverage(w, Source::Containers, observed, method, now)?);
+    let now = clock();
+    changes.insert(
+        0,
+        coverage(
+            w,
+            Source::Containers,
+            observed,
+            if methods.contains(&Method::Event) {
+                Method::Event
+            } else {
+                Method::Reconcile
+            },
+            now,
+        )?,
+    );
     w.publish(&changes, now)?;
     Ok(engine)
 }
@@ -273,7 +305,12 @@ pub(crate) struct Host {
     usb: linux_usb::LinuxUsb,
 }
 impl Host {
-    pub(crate) fn observe(&mut self, w: &mut Writer, full: bool, now: Stamp) -> Result<bool> {
+    pub(crate) fn observe(
+        &mut self,
+        w: &mut Writer,
+        full: bool,
+        now: impl Fn() -> Stamp,
+    ) -> Result<bool> {
         self.inventory.observe(w, &mut self.usb, full, now)
     }
     pub(crate) fn mapping(
@@ -281,7 +318,7 @@ impl Host {
         w: &mut Writer,
         engine: Option<&Unit>,
         method: Method,
-        now: Stamp,
+        now: impl Fn() -> Stamp,
     ) -> Result<()> {
         mapping::project(w, &mut mapping::Legacy, engine, method, now)
     }

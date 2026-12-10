@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Macawi LLC
+use brrd_core::store::Method;
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 use std::{
     mem::MaybeUninit,
@@ -20,14 +21,12 @@ impl Watch {
     }
     // A missing directory may be created later. Re-open the file on installation,
     // replacement or overflow, including the instant the watch becomes available.
-    pub(super) fn changed(&mut self) -> bool {
+    pub(super) fn changed(&mut self) -> Option<Method> {
         if self.fd.is_none() {
             let Ok(fd) = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC) else {
-                return false;
+                return None;
             };
-            let Some(parent) = self.path.parent() else {
-                return false;
-            };
+            let parent = self.path.parent()?;
             if inotify::add_watch(
                 &fd,
                 parent,
@@ -41,15 +40,15 @@ impl Watch {
             )
             .is_err()
             {
-                return false;
+                return None;
             }
             self.fd = Some(fd);
-            return true;
+            return Some(Method::Reconcile);
         }
         let mut bytes = [MaybeUninit::uninit(); 8192];
-        let Some(fd) = &self.fd else { return false };
+        let fd = self.fd.as_ref()?;
         let mut events = inotify::Reader::new(fd, &mut bytes);
-        let mut changed = false;
+        let mut changed = None;
         loop {
             match events.next() {
                 Ok(e)
@@ -58,21 +57,45 @@ impl Watch {
                     ) =>
                 {
                     self.fd = None;
-                    return true;
+                    return Some(Method::Reconcile);
                 }
                 Ok(e) => {
-                    changed |= e.events().contains(ReadFlags::QUEUE_OVERFLOW)
-                        || e.file_name().is_some_and(|s| {
+                    if e.events().contains(ReadFlags::QUEUE_OVERFLOW) {
+                        changed = Some(Method::Reconcile);
+                    } else if changed.is_none()
+                        && e.file_name().is_some_and(|s| {
                             Some(s.to_bytes())
                                 == self.path.file_name().map(|n| n.as_encoded_bytes())
-                        });
+                        })
+                    {
+                        changed = Some(Method::Event);
+                    }
                 }
                 Err(rustix::io::Errno::AGAIN) => return changed,
                 Err(_) => {
                     self.fd = None;
-                    return true;
+                    return Some(Method::Reconcile);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn replacement_after_watch_installation() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("status.json");
+        let mut watch = Watch::new(&file);
+        assert_eq!(watch.changed(), Some(Method::Reconcile));
+        let temp = dir.path().join("status.new");
+        std::fs::write(&temp, b"{}")?;
+        assert_eq!(watch.changed(), None);
+        std::fs::rename(&temp, &file)?;
+        assert_eq!(watch.changed(), Some(Method::Event));
+        assert_eq!(watch.changed(), None);
+        Ok(())
     }
 }

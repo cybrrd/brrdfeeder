@@ -15,6 +15,7 @@ pub(super) struct Mapping {
     pub runtime: bool,
     pub rules: Vec<String>,
     pub holder: Option<String>,
+    pub same_host_node: bool,
 }
 pub(super) trait MappingSource {
     fn mapping(&mut self, engine: Option<&Unit>) -> Result<Mapping>;
@@ -29,12 +30,18 @@ fn character(path: &Path) -> Result<Option<u64>> {
 }
 // Look only inside the witnessed unit cgroup. Compare open descriptor metadata;
 // never open a tty, including through /proc. A missing witness leaves use unknown.
-fn holds_port(unit: &Unit, dev: u64) -> bool {
+#[derive(Clone, Copy, PartialEq)]
+enum PortWitness {
+    Unknown,
+    ContainerNode,
+    HostNode,
+}
+fn port_witness(unit: &Unit, dev: u64, host: Option<&fs::Metadata>) -> PortWitness {
     let Some(group) = &unit.cgroup else {
-        return false;
+        return PortWitness::Unknown;
     };
     if unit.runtime != Runtime::Running || unit.invocation.is_none() {
-        return false;
+        return PortWitness::Unknown;
     }
     let mut pending = vec![Path::new("/sys/fs/cgroup").join(group.trim_start_matches('/'))];
     for _ in 0..64 {
@@ -63,7 +70,14 @@ fn holds_port(unit: &Unit, dev: u64) -> bool {
                             && a.rdev() == dev
                             && (a.dev(), a.ino()) == (b.dev(), b.ino())
                         {
-                            return true;
+                            // An OCI-created node can retain the same major/minor
+                            // after a different receiver is assigned that number.
+                            return if host.is_some_and(|h| (a.dev(), a.ino()) == (h.dev(), h.ino()))
+                            {
+                                PortWitness::HostNode
+                            } else {
+                                PortWitness::ContainerNode
+                            };
                         }
                     }
                 }
@@ -78,7 +92,7 @@ fn holds_port(unit: &Unit, dev: u64) -> bool {
             );
         }
     }
-    false
+    PortWitness::Unknown
 }
 impl MappingSource for Legacy {
     fn mapping(&mut self, engine: Option<&Unit>) -> Result<Mapping> {
@@ -145,15 +159,30 @@ impl MappingSource for Legacy {
         }
         rules.sort();
         rules.dedup();
-        let holder = engine
-            .filter(|u| runtime == Some(dev) && holds_port(u, dev))
-            .and_then(|u| u.invocation.clone());
+        let host = sys
+            .file_name()
+            .and_then(|name| fs::metadata(Path::new("/dev").join(name)).ok());
+        let mut witness = PortWitness::Unknown;
+        let mut holder = None;
+        if let Some(unit) = engine
+            && runtime == Some(dev)
+        {
+            witness = port_witness(unit, dev, host.as_ref());
+            if witness != PortWitness::Unknown
+                && LinuxStatus
+                    .unit(ContainerName::Engine)
+                    .is_ok_and(|u| u.runtime == Runtime::Running && u.invocation == unit.invocation)
+            {
+                holder = unit.invocation.clone();
+            }
+        }
         Ok(Mapping {
             usb,
             alias: alias == Some(dev),
             runtime: runtime == Some(dev),
             rules,
             holder,
+            same_host_node: witness == PortWitness::HostNode,
         })
     }
 }
@@ -162,8 +191,10 @@ pub(super) fn project(
     src: &mut impl MappingSource,
     engine: Option<&Unit>,
     method: Method,
-    now: Stamp,
+    clock: impl Fn() -> Stamp,
 ) -> Result<()> {
+    let result = src.mapping(engine);
+    let now = clock();
     // A failed inventory cannot confirm or clear the existing legacy slot.
     let covered = stored::<Coverage>(w, "coverage")?.into_iter().any(|c| {
         c.covered_source == Source::Host
@@ -183,7 +214,6 @@ pub(super) fn project(
     let prior = stored::<SlotStatus>(w, "slots")?;
     let old = prior.iter().find(|s| s.slot == Slot::Gps);
     let evidence = w.head().evidence.clone();
-    let result = src.mapping(engine);
     let unavailable = result.is_err();
     let mapped = result.unwrap_or_default();
     let current = mapped.usb.as_ref().and_then(|u| {
@@ -197,11 +227,14 @@ pub(super) fn project(
             .and_then(|s| s.binding_gen)
             .unwrap_or(w.head().head_seq + 1)
     });
-    let held = generation.is_some()
+    let held = mapped.same_host_node
+        && generation.is_some()
         && mapped.holder.is_some()
         && mapped.holder.as_ref() == engine.and_then(|u| u.invocation.as_ref());
     let mut reason = if held {
         "Engine holds receiver port".into()
+    } else if mapped.holder.is_some() {
+        "Engine holds mapped port; receiver attachment unconfirmed".into()
     } else if unavailable {
         "Legacy mapping observation unavailable".into()
     } else {

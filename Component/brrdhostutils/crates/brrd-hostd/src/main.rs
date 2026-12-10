@@ -60,40 +60,45 @@ fn main() -> Result<()> {
     let mut next = 0;
     loop {
         let status_changed = watch.changed();
-        let units_changed =
-            engine_watch.changed() | console_watch.as_mut().is_some_and(|w| w.changed());
-        let mapping_changed = link_watch.changed() | transport_watch.changed();
+        let unit_hints = [
+            engine_watch.changed(),
+            console_watch.as_mut().and_then(|watch| watch.changed()),
+        ];
+        let mapping_hints = [link_watch.changed(), transport_watch.changed()];
         let stamp = now();
         let full = stamp.ms >= next;
-        let inventory_changed = host.observe(&mut writer, full, stamp)?;
-        if full || inventory_changed || mapping_changed || units_changed {
-            let method = if full && !units_changed {
-                Method::Reconcile
-            } else {
-                Method::Event
-            };
-            let engine = observer::units(&mut writer, &mut sources, method, now())?;
+        let inventory_changed = host.observe(&mut writer, full, now)?;
+        if full
+            || inventory_changed
+            || mapping_hints.iter().any(Option::is_some)
+            || unit_hints.iter().any(Option::is_some)
+        {
+            let engine = observer::units(
+                &mut writer,
+                &mut sources,
+                unit_hints.map(|hint| hint.unwrap_or(Method::Reconcile)),
+                now,
+            )?;
+            let on_event = mapping_hints.contains(&Some(Method::Event))
+                || unit_hints.contains(&Some(Method::Event))
+                || (!full && inventory_changed);
             host.mapping(
                 &mut writer,
                 engine.as_ref(),
-                if full {
-                    Method::Reconcile
-                } else {
+                if on_event {
                     Method::Event
+                } else {
+                    Method::Reconcile
                 },
-                now(),
+                now,
             )?;
         }
-        if full || status_changed {
+        if full || status_changed.is_some() {
             observer::import(
                 &mut writer,
                 &mut sources,
-                if status_changed {
-                    Method::Event
-                } else {
-                    Method::Reconcile
-                },
-                now(),
+                status_changed.unwrap_or(Method::Reconcile),
+                now,
             )?;
         }
         if full {

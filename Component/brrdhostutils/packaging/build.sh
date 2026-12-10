@@ -9,9 +9,14 @@ case $1 in
     *) echo "unsupported architecture: $1" >&2; exit 2 ;;
 esac
 arch=$1
-mkdir -p -- "$2"
+(umask 077; mkdir -p -- "$2")
 out=$(realpath "$2")
 cd -- "$(dirname -- "$0")/.."
+pin=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml","rb"))["toolchain"]["channel"])')
+[[ $(rustc --version) == "rustc $pin "* && $(cargo --version) == "cargo $pin "* ]] || {
+    echo "Rust and Cargo $pin required" >&2
+    exit 1
+}
 root=$(git rev-parse --show-toplevel)
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
 build=$(mktemp -d "$out/build.XXXXXXXX")

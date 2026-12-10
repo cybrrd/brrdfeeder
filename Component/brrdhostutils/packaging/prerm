@@ -3,5 +3,5 @@
 # SPDX-FileCopyrightText: 2026 Macawi LLC
 set -eu
 if [ "$1" = remove ]; then
-    systemctl disable --now brrd-hostd.service
+    systemctl --quiet disable --now brrd-hostd.service
 fi

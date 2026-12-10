@@ -156,6 +156,7 @@ for group in groups:
             run(name,['go','test','-race','-count=1','-v','./...'],folder)
             run(name+'-vet',['go','vet','./...'],folder)
     elif group == 'rust':
+        run('hostutils-package-reproduce', [sys.executable, ROOT/'Component/brrdhostutils/packaging/reproduce.py'], timeout=2400)
         run('cargo-fixture-lockfiles', [sys.executable, HERE/'cargo-fixtures/fixture_lockfiles.py'])
         run('cargo-fixture-lockfile-diagnostics', [sys.executable, HERE/'cargo-fixtures/test_diagnostics.py'])
         run('rust-shutdown-signals',[sys.executable,ROOT/'Component/aviary/engine/tests/shutdown-fixture.py'])
@@ -168,6 +169,7 @@ for group in groups:
         for name in ('run-go-proofs','run-rework-proofs','run-helper5-io-proofs','run-policy-proofs','run-rust-proofs'):
             run(name,[sys.executable,RELEASE/'tests'/(name+'.py')],timeout=3600)
     elif group == 'containers':
+        run('hostutils-package-install', [sys.executable, ROOT/'Component/brrdhostutils/packaging/install-test.py'], timeout=1800)
         run('gps-runtime-start',[sys.executable,HERE/'gps-runtime/test-container.py'])
         run('ownership-image-packaging',[sys.executable,HERE/'ownership/check-images.py'])
         image = os.environ.get('TEST_OS_IMAGE')

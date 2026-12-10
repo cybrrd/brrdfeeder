@@ -3,7 +3,6 @@
 """Rebuild the same revision in independent checkouts and compare package bytes."""
 import argparse
 import hashlib
-import os
 from pathlib import Path
 import subprocess
 import tempfile

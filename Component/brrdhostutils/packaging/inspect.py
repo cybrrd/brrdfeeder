@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Macawi LLC
 """Check both package archives before unpacking. Run against the target dpkg database."""
+from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 import io
 import subprocess
@@ -46,6 +47,12 @@ for flag, entries, dirs in [
                 continue
             check(member.isreg() and entries.get(name) == member.mode, f"unexpected member {name}")
             data = archive.extractfile(member).read()
+            if flag == "--ctrl-tarfile" and name == "control":
+                control = BytesParser().parsebytes(data)
+                allowed = {"Package", "Version", "Architecture", "Maintainer", "Section", "Priority",
+                           "Depends", "Description"}
+                check(len(control) == len(allowed) and set(control.keys()) == allowed, "control fields differ")
+                check(control["Depends"] == "libc6, libgcc-s1, systemd", "unexpected dependency")
             if flag == "--ctrl-tarfile" and name != "control":
                 check(data == (here / name).read_bytes(), f"maintainer script differs: {name}")
                 check(not any(word in data for word in (b"dpkg-divert", b"update-alternatives", b"dpkg-trigger")),

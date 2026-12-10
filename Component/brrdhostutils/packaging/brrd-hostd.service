@@ -11,6 +11,8 @@ StateDirectory=brrd-hostd
 StateDirectoryMode=0755
 UMask=0022
 # The writer preserves the mode of an existing store, including its WAL sidecars.
+# Refuse to start if the manager could not establish the read-only mount namespace.
+ExecStartPre=/usr/bin/test ! -w /tmp
 ExecStartPre=/bin/sh -ec ': >> "$STATE_DIRECTORY/state.db"'
 ExecStart=/usr/libexec/brrd-hostd /var/lib/brrd-hostd/state.db
 Restart=on-failure
@@ -19,6 +21,7 @@ NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
 ProtectSystem=strict
+ReadOnlyPaths=/dev/shm -/dev/mqueue
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

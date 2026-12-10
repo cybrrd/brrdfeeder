@@ -3,11 +3,11 @@
 # SPDX-FileCopyrightText: 2026 Macawi LLC
 set -eu
 if [ "$1" = configure ]; then
-    systemd-sysusers --inline 'u brrd-hostd - "BRRD host observer" /nonexistent /usr/sbin/nologin'
+    SYSTEMD_LOG_LEVEL=warning systemd-sysusers --inline 'u brrd-hostd - "BRRD host observer" /nonexistent /usr/sbin/nologin'
     systemctl daemon-reload
     if [ -z "${2:-}" ]; then
-        systemctl enable --now brrd-hostd.service
-    else
+        systemctl --quiet enable --now brrd-hostd.service
+    elif [ "$2" != "$(dpkg-query -W -f='${Version}' brrdhostutils)" ]; then
         systemctl try-restart brrd-hostd.service
     fi
 fi

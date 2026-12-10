@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Macawi LLC
-use brrd_core::Snapshot;
+use brrd_core::{Snapshot, unit_report::UnitReport};
 use clap::{ColorChoice, CommandFactory, Parser, Subcommand, error::ErrorKind};
 use std::{
     ffi::OsString,
@@ -45,7 +45,7 @@ pub fn run(
 pub fn run_with_unit(
     args: impl IntoIterator<Item = impl Into<OsString>>,
     measure: impl FnOnce() -> Snapshot,
-    unit: impl FnOnce() -> Vec<String>,
+    unit: impl FnOnce() -> UnitReport,
     output: &mut impl Write,
     errors: &mut impl Write,
 ) -> io::Result<u8> {
@@ -66,12 +66,20 @@ pub fn run_with_unit(
         }
     };
     match parsed.command {
-        Commands::Unit => {
-            for line in unit() {
-                writeln!(output, "{line}")?;
+        Commands::Unit => match unit() {
+            UnitReport::Report(lines) => {
+                for line in lines {
+                    writeln!(output, "{line}")?;
+                }
+                Ok(0)
             }
-            Ok(0)
-        }
+            UnitReport::Refused(lines) => {
+                for line in lines {
+                    writeln!(errors, "{line}")?;
+                }
+                Ok(3)
+            }
+        },
         Commands::Status { system: false } => {
             let mut command = Cli::command();
             command.build();

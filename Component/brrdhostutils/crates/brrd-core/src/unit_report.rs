@@ -8,7 +8,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub fn read_local() -> Vec<String> {
+pub enum UnitReport {
+    Report(Vec<String>),
+    Refused(Vec<String>),
+}
+
+impl UnitReport {
+    pub fn into_lines(self) -> Vec<String> {
+        match self {
+            Self::Report(lines) | Self::Refused(lines) => lines,
+        }
+    }
+}
+
+pub fn read_local() -> UnitReport {
     let path = std::env::var_os("BRRD_STATE_DB")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/var/lib/brrd-hostd/state.db"));
@@ -43,18 +56,24 @@ pub fn read_local() -> Vec<String> {
 }
 
 /// Read a fresh transaction with a caller-supplied clock (e.g. a bench reader).
-pub fn read_at(path: &Path, clock: Clock<'_>) -> Vec<String> {
+pub fn read_at(path: &Path, clock: Clock<'_>) -> UnitReport {
     match Reader::open(path).and_then(|mut r| r.snapshot()) {
         Ok(s) => render(&s, clock),
         Err(e) => unavailable(e),
     }
 }
 
-fn unavailable(e: StoreError) -> Vec<String> {
-    vec![
+fn unavailable(e: StoreError) -> UnitReport {
+    if matches!(e, StoreError::Absent) {
+        return UnitReport::Report(vec![
+            "Unit state: Store absent (observer has never run here)".into(),
+            "Last writer witness: unknown".into(),
+        ]);
+    }
+    UnitReport::Refused(vec![
         format!("Unit state: Unavailable ({})", plain_label(&e.to_string())),
         "Last writer witness: unknown".into(),
-    ]
+    ])
 }
 
 fn value(v: Option<impl Display>) -> String {
@@ -81,7 +100,7 @@ fn witness(lines: &mut Vec<String>, e: &Evidence, freshness: Freshness, clock: C
     lines.push(format!("  Reason: {}", e.reason));
 }
 
-fn render(s: &Snapshot, clock: Clock<'_>) -> Vec<String> {
+fn render(s: &Snapshot, clock: Clock<'_>) -> UnitReport {
     let Some(w) = s.history_window.first() else {
         return unavailable(StoreError::Absent);
     };
@@ -144,7 +163,7 @@ fn render(s: &Snapshot, clock: Clock<'_>) -> Vec<String> {
         ));
     }
     lines.iter_mut().for_each(|line| *line = plain_label(line));
-    lines
+    UnitReport::Report(lines)
 }
 
 fn coverage(lines: &mut Vec<String>, s: &Snapshot, clock: Clock<'_>) {

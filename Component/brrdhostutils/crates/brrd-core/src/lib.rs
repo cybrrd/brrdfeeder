@@ -155,7 +155,7 @@ impl Snapshot {
 pub trait SnapshotSource {
     fn snapshot(&mut self) -> Snapshot;
     fn unit_report(&mut self) -> Vec<String> {
-        unit_report::read_local()
+        unit_report::read_local().into_lines()
     }
 }
 

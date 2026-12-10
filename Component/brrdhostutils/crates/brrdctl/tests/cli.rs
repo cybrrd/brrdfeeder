@@ -206,7 +206,7 @@ fn unit_report_opens_only_the_requested_store() {
     assert!(output.status.success());
     assert_eq!(
         output.stdout,
-        b"Unit state: Unavailable (Store absent)\nLast writer witness: unknown\n"
+        b"Unit state: Store absent (observer has never run here)\nLast writer witness: unknown\n"
     );
     assert!(output.stderr.is_empty());
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);

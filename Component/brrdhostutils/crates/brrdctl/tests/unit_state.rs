@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Macawi LLC
 use brrd_config::app::{App, Intent};
-use brrd_core::{SnapshotSource, store::*, unit_report::read_at};
+use brrd_core::{
+    SnapshotSource,
+    store::*,
+    unit_report::{UnitReport, read_at},
+};
 use brrd_hostd::{Limits, Result, Writer};
 use ratatui::{Terminal, backend::TestBackend};
 use std::{
@@ -19,7 +23,7 @@ struct Input {
     already_read: std::cell::Cell<bool>,
 }
 impl Input {
-    fn report(&self) -> Vec<String> {
+    fn report(&self) -> UnitReport {
         assert!(
             !self.already_read.replace(true),
             "unexpected additional table read"
@@ -32,13 +36,22 @@ impl SnapshotSource for Input {
         panic!("unexpected system discovery")
     }
     fn unit_report(&mut self) -> Vec<String> {
-        self.report()
+        self.report().into_lines()
     }
 }
 
 // Start both UI reads together, then compare each rendered body line, including
 // the history tail. A tick cannot reread the pinned page.
 fn compare(name: &str, path: &Path, clock: Clock<'static>, expected: &[&str]) -> Result<String> {
+    compare_exit(name, path, clock, expected, 0)
+}
+fn compare_exit(
+    name: &str,
+    path: &Path,
+    clock: Clock<'static>,
+    expected: &[&str],
+    code: u8,
+) -> Result<String> {
     let barrier = Arc::new(Barrier::new(2));
     let input = || Input {
         path: path.to_owned(),
@@ -61,10 +74,15 @@ fn compare(name: &str, path: &Path, clock: Clock<'static>, expected: &[&str]) ->
                     &mut err
                 )
                 .unwrap(),
-                0
+                code
             );
-            assert!(err.is_empty());
-            String::from_utf8(out).unwrap()
+            if code == 0 {
+                assert!(err.is_empty());
+                String::from_utf8(out).unwrap()
+            } else {
+                assert!(out.is_empty());
+                String::from_utf8(err).unwrap()
+            }
         });
         let mut app = App::new(input());
         app.intent(Intent::MoveDown);
@@ -111,7 +129,10 @@ fn writer_states_and_source_evidence() -> Result<()> {
         "never run",
         &path,
         clock(1),
-        &["Unavailable (Store absent)", "witness: unknown"],
+        &[
+            "Store absent (observer has never run here)",
+            "witness: unknown",
+        ],
     )?;
     assert!(!path.exists());
     let open = |id, ms| Writer::open(&path, "boot-A", id, stamp(ms), Limits::default());
@@ -296,7 +317,7 @@ fn foreign_store_reports_failure_without_repair() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("foreign");
     std::fs::write(&path, b"foreign data")?;
-    compare("malformed", &path, clock(1), &["Unavailable"])?;
+    compare_exit("malformed", &path, clock(1), &["Unavailable"], 3)?;
     assert_eq!(std::fs::read(path)?, b"foreign data");
     Ok(())
 }
@@ -353,7 +374,7 @@ fn open_page_stays_on_one_revision_until_refresh() -> Result<()> {
             panic!("unexpected system discovery")
         }
         fn unit_report(&mut self) -> Vec<String> {
-            read_at(&self.0, clock(3000))
+            read_at(&self.0, clock(3000)).into_lines()
         }
     }
     let dir = tempfile::tempdir()?;
@@ -405,7 +426,7 @@ fn snapshots_remain_whole_during_publication() -> Result<()> {
                 let mut results = Vec::new();
                 for _ in 0..8 {
                     barrier.wait();
-                    results.push(read_at(path, clock(20)));
+                    results.push(read_at(path, clock(20)).into_lines());
                     barrier.wait();
                 }
                 for (i, lines) in results.iter().enumerate() {
@@ -432,4 +453,34 @@ fn snapshots_remain_whole_during_publication() -> Result<()> {
         }
         Ok(())
     })
+}
+
+#[test]
+fn unit_exit_status_and_streams() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.db");
+    let run = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_brrdctl"))
+            .arg("unit")
+            .env("BRRD_STATE_DB", &path)
+            .output()
+    };
+    // A present unreadable store is a command failure.
+    std::fs::write(&path, b"foreign data")?;
+    let refused = run()?;
+    assert_eq!(refused.status.code(), Some(3));
+    assert!(refused.stdout.is_empty());
+    assert!(!refused.stderr.is_empty());
+    std::fs::remove_file(&path)?;
+    let absent = run()?;
+    assert_eq!(absent.status.code(), Some(0));
+    assert!(String::from_utf8(absent.stdout)?.contains("never run"));
+    assert!(absent.stderr.is_empty());
+    let mut writer = Writer::open(&path, "boot-A", "exit-test", stamp(1), Limits::default())?;
+    writer.running(stamp(2))?;
+    let normal = run()?;
+    assert_eq!(normal.status.code(), Some(0));
+    assert!(String::from_utf8(normal.stdout)?.contains("Unit state as of revision 2"));
+    assert!(normal.stderr.is_empty());
+    Ok(())
 }

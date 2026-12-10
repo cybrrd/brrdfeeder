@@ -94,6 +94,10 @@ cargo run -p brrdctl -- status --system
 The installed command is `brrdctl status --system`. It waits briefly for a CPU
 sample and prints plain text suitable for a file or pipe.
 
+`brrdctl unit` exits 0 for a report, including an absent store, and 3 when
+the store is refused or unreadable. Refusals go to standard error. Command-line
+usage errors exit 2 and output errors exit 1.
+
 Run the checks (the terminal integration tests also require Python 3):
 
 ```bash

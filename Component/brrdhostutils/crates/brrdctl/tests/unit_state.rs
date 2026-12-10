@@ -509,3 +509,37 @@ fn refusal_names_path_and_plain_reason_in_both_displays() -> Result<()> {
     verify("unsupported store format or invalid contents")?;
     Ok(())
 }
+
+#[test]
+fn scroll_stops_at_last_full_viewport() -> Result<()> {
+    struct Rows;
+    impl SnapshotSource for Rows {
+        fn snapshot(&mut self) -> brrd_core::Snapshot {
+            panic!("unexpected discovery")
+        }
+        fn unit_report(&mut self) -> Vec<String> {
+            (1..=40).map(|i| format!("row {i}")).collect()
+        }
+    }
+    let mut app = App::new(Rows);
+    app.intent(Intent::MoveDown);
+    app.intent(Intent::Open);
+    for (height, first, last) in [(24, 22, 40), (50, 1, 40), (24, 22, 40)] {
+        let mut term = Terminal::new(TestBackend::new(80, height))?;
+        term.draw(|f| app.draw(f))?;
+        for _ in 0..80 {
+            app.intent(Intent::MoveDown);
+        }
+        term.draw(|f| app.draw(f))?;
+        let line = |y: u16| {
+            (0..80)
+                .map(|x| term.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        };
+        assert_eq!(line(4), format!("row {first}"));
+        assert_eq!(line(4 + last - first), format!("row {last}"));
+    }
+    Ok(())
+}

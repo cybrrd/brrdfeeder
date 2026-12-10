@@ -11,7 +11,8 @@ struct UnitState {
     fields: Vec<String>,
     wrapped: RefCell<Vec<String>>,
     width: Cell<u16>,
-    first: usize,
+    first: Cell<usize>,
+    last: Cell<usize>,
 }
 
 pub fn unit_state(source: Source) -> Box<dyn Page> {
@@ -21,7 +22,8 @@ pub fn unit_state(source: Source) -> Box<dyn Page> {
         fields,
         wrapped: RefCell::default(),
         width: Cell::default(),
-        first: 0,
+        first: Cell::new(0),
+        last: Cell::new(0),
     })
 }
 
@@ -54,15 +56,15 @@ impl UnitState {
 impl Page for UnitState {
     fn tick(&mut self) {}
     fn intent(&mut self, intent: Intent) {
-        let last = self.wrapped.get_mut().len().saturating_sub(1);
-        self.first = self.first.min(last);
+        let first = self.first.get();
         match intent {
-            Intent::MoveUp => self.first = self.first.saturating_sub(1),
-            Intent::MoveDown => self.first = (self.first + 1).min(last),
+            Intent::MoveUp => self.first.set(first.saturating_sub(1)),
+            Intent::MoveDown => self.first.set((first + 1).min(self.last.get())),
             Intent::Refresh => {
                 self.fields = self.source.borrow_mut().unit_report();
                 self.width.set(0);
-                self.first = 0;
+                self.first.set(0);
+                self.last.set(0);
             }
             _ => (),
         }
@@ -70,7 +72,10 @@ impl Page for UnitState {
     fn draw(&self, frame: &mut Frame, area: Rect) {
         self.wrap(area.width);
         let rows = self.wrapped.borrow();
-        let first = self.first.min(rows.len().saturating_sub(1));
+        let last = rows.len().saturating_sub(usize::from(area.height));
+        self.last.set(last);
+        let first = self.first.get().min(last);
+        self.first.set(first);
         let end = (first + usize::from(area.height)).min(rows.len());
         frame.render_widget(Paragraph::new(rows[first..end].join("\n")), area);
     }

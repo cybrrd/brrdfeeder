@@ -3,8 +3,9 @@
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
-use tempfile::{Builder, TempDir};
+use tempfile::Builder;
 
 fn test_key() -> SigningKey {
     let mut seed = [0; 32];
@@ -16,23 +17,57 @@ fn test_key() -> SigningKey {
 }
 
 fn record(key: &str, product: &str, vendor: &str, id: &str, strength: &str) -> Value {
-    json!({"key":key,"product":product,"slot":"gps","status":"current",
+    let hardware = if key == "RBM-0003" {
+        "u-blox 7"
+    } else {
+        "MediaTek MTK3339"
+    };
+    json!({"key":key,"product":product,"hardware":hardware,"slot":"gps","status":"current",
     "positive_usb":{"vendor_id":vendor,"product_id":id},
     "negative_usb":{"vendor_id":"ffff","product_id":"ffff"},"strength":strength,
     "profile_revision":"1","profile":"USB GPS","notes":"Test fixture","instructions":"Observe only"})
 }
 
+// Own the test files explicitly, including on assertion failure.
+struct Scratch(std::path::PathBuf);
+impl Scratch {
+    fn new() -> Self {
+        Self(
+            Builder::new()
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap()
+                .keep(),
+        )
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for entry in fs::read_dir(&self.0).unwrap().map(Result::unwrap) {
+            if entry.file_type().unwrap().is_dir() {
+                for file in fs::read_dir(entry.path()).unwrap() {
+                    fs::remove_file(file.unwrap().path()).unwrap();
+                }
+                fs::remove_dir(entry.path()).unwrap();
+            } else {
+                fs::remove_file(entry.path()).unwrap();
+            }
+        }
+        fs::remove_dir(&self.0).unwrap();
+    }
+}
+
 struct Fixture {
-    dir: TempDir,
+    dir: Scratch,
     key: SigningKey,
     rows: Vec<Value>,
 }
 impl Fixture {
     fn new() -> Self {
-        let dir = Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir()
-            .unwrap();
+        let dir = Scratch::new();
         let f = Self {
             dir,
             key: test_key(),
@@ -94,19 +129,18 @@ impl Fixture {
     }
     fn wrong_key(&self) {
         let other = test_key();
-        let raw = fs::read(self.path(INDEX)).unwrap();
-        fs::write(self.path("catalogue.json.sig"), other.sign(&raw).to_bytes()).unwrap();
+        for name in [INDEX, "RBM-0003.json", "RBM-0008.json"] {
+            let bytes = fs::read(self.path(name)).unwrap();
+            fs::write(
+                self.path(&format!("{name}.sig")),
+                other.sign(&bytes).to_bytes(),
+            )
+            .unwrap();
+        }
+        assert!(verify(self.dir.path(), &other.verifying_key()).is_ok());
         self.refused("invalid signature for catalogue.json");
     }
 }
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        for file in fs::read_dir(self.dir.path()).unwrap() {
-            fs::remove_file(file.unwrap().path()).unwrap();
-        }
-    }
-}
-
 #[test]
 fn complete_catalogue() {
     let f = Fixture::new();
@@ -220,6 +254,7 @@ fn strict_signed_models() {
     let original = f.rows[0].clone();
     for (field, value, reason) in [
         ("product", "Other board", "issued key reused"),
+        ("hardware", "other chip", "issued key reused"),
         ("extra", "x", "unknown field"),
         ("slot", "wifi", "invalid slot"),
     ] {
@@ -274,10 +309,7 @@ fn parser_properties() {
 #[test]
 fn supplied_key_signer_and_reviewed_models() {
     use std::process::Command;
-    let temp = Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()
-        .unwrap();
+    let temp = Scratch::new();
     let root = temp.path();
     let pem = root.join("ephemeral.pem");
     let component = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -331,4 +363,200 @@ fn supplied_key_signer_and_reviewed_models() {
         fs::remove_file(entry.unwrap().path()).unwrap();
     }
     fs::remove_dir(path).unwrap();
+}
+
+fn reviewed_fixture() -> Fixture {
+    let mut f = Fixture::new();
+    f.rows = vec![
+        serde_json::from_slice(include_bytes!("../../../../catalogue-src/RBM-0003.json")).unwrap(),
+        serde_json::from_slice(include_bytes!("../../../../catalogue-src/RBM-0008.json")).unwrap(),
+    ];
+    f.publish();
+    f
+}
+
+fn usb<'a>(vendor: &'a str, product: &'a str) -> Attachment<'a> {
+    Attachment {
+        bus: Some(crate::store::Bus::Usb),
+        vendor_id: Some(vendor),
+        product_id: Some(product),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn passive_matching_table() {
+    use crate::store::{Bus, Eligibility};
+    let f = reviewed_fixture();
+    let c = f.load().unwrap();
+    for (case, input, keys, eligibility, revision) in [
+        (
+            "puck",
+            usb("1546", "01a7"),
+            vec!["RBM-0003"],
+            Eligibility::Eligible,
+            Some("1"),
+        ),
+        (
+            "bare bridge",
+            usb("10c4", "ea60"),
+            vec!["RBM-0008"],
+            Eligibility::Pending,
+            None,
+        ),
+        (
+            "stock descriptor",
+            Attachment {
+                driver: Some("cp210x"),
+                descriptor: Some("CP2102N USB to UART Bridge Controller"),
+                ..usb("10c4", "ea60")
+            },
+            vec!["RBM-0008"],
+            Eligibility::Pending,
+            None,
+        ),
+        (
+            "lookalike",
+            Attachment {
+                descriptor: Some("unrelated USB instrument"),
+                ..usb("10c4", "ea60")
+            },
+            vec!["RBM-0008"],
+            Eligibility::Pending,
+            None,
+        ),
+        (
+            "unknown serial device",
+            Attachment {
+                driver: Some("usbserial"),
+                ..usb("ffff", "0001")
+            },
+            vec![],
+            Eligibility::Unassigned,
+            None,
+        ),
+        (
+            "no evidence",
+            Attachment::default(),
+            vec![],
+            Eligibility::Unassigned,
+            None,
+        ),
+        (
+            "other bus",
+            Attachment {
+                bus: Some(Bus::Pci),
+                ..usb("1546", "01a7")
+            },
+            vec![],
+            Eligibility::Unassigned,
+            None,
+        ),
+    ] {
+        let m = c.match_attachment(&input, None);
+        assert_eq!(m.candidate_keys, keys, "{case}");
+        assert_eq!(m.eligibility, eligibility, "{case}");
+        assert_eq!(m.profile_revision.as_deref(), revision, "{case}");
+        assert!(m.retained_model.is_none() && m.warning.is_none());
+        let expected = match input.bus {
+            Some(Bus::Usb) => BTreeMap::from([
+                ("bus".into(), "usb".into()),
+                ("vendor_id".into(), input.vendor_id.unwrap().into()),
+                ("product_id".into(), input.product_id.unwrap().into()),
+            ]),
+            Some(Bus::Pci) => BTreeMap::from([("bus".into(), "pci".into())]),
+            _ => BTreeMap::new(),
+        };
+        assert_eq!(m.match_inputs, expected, "{case}");
+    }
+}
+
+#[test]
+fn negative_rule_and_ambiguous_candidates() {
+    use crate::store::Eligibility;
+    let mut f = reviewed_fixture();
+    let pair = json!({"vendor_id":"10c4","product_id":"ea60"});
+    f.rows[0]["positive_usb"] = pair;
+    f.publish();
+    let input = usb("10c4", "ea60");
+    // The explicit non-match on the puck still excludes it.
+    assert_eq!(
+        f.load()
+            .unwrap()
+            .match_attachment(&input, None)
+            .candidate_keys,
+        ["RBM-0008"]
+    );
+    f.rows[0]["negative_usb"]["product_id"] = "0000".into();
+    f.publish();
+    let m = f.load().unwrap().match_attachment(&input, None);
+    assert_eq!(m.candidate_keys, ["RBM-0003", "RBM-0008"]);
+    assert_eq!(m.eligibility, Eligibility::Pending);
+    assert_eq!(m.profile_revision, None);
+}
+
+#[test]
+fn use_only_constrained_passive_strings() {
+    let mut f = reviewed_fixture();
+    f.rows[1]["positive_usb"]["driver"] = "driver-A".into();
+    f.rows[1]["positive_usb"]["descriptor"] = "stock".into();
+    f.publish();
+    let c = f.load().unwrap();
+    let mut input = Attachment {
+        driver: Some("driver-A"),
+        descriptor: Some("stock"),
+        ..usb("10c4", "ea60")
+    };
+    let m = c.match_attachment(&input, None);
+    assert_eq!(m.candidate_keys, ["RBM-0008"]);
+    assert_eq!(m.match_inputs["driver"], "driver-A");
+    assert_eq!(m.match_inputs["descriptor"], "stock");
+    input.descriptor = None;
+    let m = c.match_attachment(&input, None);
+    assert!(m.candidate_keys.is_empty());
+    assert!(!m.match_inputs.contains_key("descriptor"));
+}
+
+#[test]
+fn withdrawn_model_new_and_already_in_use() {
+    use crate::store::Eligibility;
+    let mut f = reviewed_fixture();
+    f.rows[0]["status"] = "withdrawn".into();
+    f.publish();
+    let c = f.load().unwrap();
+    let input = usb("1546", "01a7");
+    for current in [None, Some("RBM-0003"), Some("RBM-0008")] {
+        let m = c.match_attachment(&input, current);
+        assert_eq!(m.candidate_keys, ["RBM-0003"]);
+        assert_eq!(m.eligibility, Eligibility::Refused);
+        if current == Some("RBM-0003") {
+            assert_eq!(m.retained_model.as_deref(), current);
+            assert_eq!(
+                m.warning.as_deref(),
+                Some("RBM-0003 is withdrawn; existing use continues")
+            );
+        } else {
+            assert!(m.retained_model.is_none() && m.warning.is_none());
+        }
+    }
+}
+
+#[test]
+fn authenticated_nested_duplicate_and_truncated_model() {
+    let f = Fixture::new();
+    let valid = String::from_utf8(fs::read(f.path("RBM-0003.json")).unwrap()).unwrap();
+    let duplicate = valid.replacen("\"vendor_id\":", "\"vendor_id\":\"abcd\",\"vendor_id\":", 1);
+    for (bytes, reason) in [
+        (duplicate.as_bytes(), "duplicate field"),
+        (
+            &valid.as_bytes()[..valid.len() - 1],
+            "invalid catalogue JSON",
+        ),
+    ] {
+        f.signed("RBM-0003.json", bytes);
+        let mut index = f.index();
+        index["models"][0]["sha256"] = hex::encode(Sha256::digest(bytes)).into();
+        f.signed(INDEX, &serde_json::to_vec(&index).unwrap());
+        f.refused(reason);
+    }
 }

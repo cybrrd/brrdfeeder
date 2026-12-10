@@ -47,6 +47,7 @@ pub struct UsbRule {
 pub struct Model {
     pub key: String,
     pub product: String,
+    pub hardware: String,
     pub slot: Slot,
     pub status: Status,
     pub positive_usb: UsbRule,
@@ -59,12 +60,13 @@ pub struct Model {
 }
 
 // Issuance is reviewed independently of incoming catalogues. A withdrawal
-// retains its issued identity; a different marketed product needs a new key.
-const ISSUED: &[(&str, &str)] = &[
-    ("RBM-0003", "VFAN UBX-G7020KT and VK-162"),
+// retains its issued identity; a different product or chipset needs a new key.
+const ISSUED: &[(&str, &str, &str)] = &[
+    ("RBM-0003", "VFAN UBX-G7020KT and VK-162", "u-blox 7"),
     (
         "RBM-0008",
         "Adafruit Ultimate GPS Breakout - 66 channel w/10 Hz updates - PA1616S",
+        "MediaTek MTK3339",
     ),
 ];
 
@@ -98,7 +100,7 @@ pub(super) fn index(bytes: &[u8]) -> Result<Index, String> {
             return Err("invalid model digest".into());
         }
     }
-    if keys != ISSUED.iter().map(|(key, _)| *key).collect() {
+    if keys != ISSUED.iter().map(|(key, _, _)| *key).collect() {
         return Err("catalogue does not contain the issued Release A models".into());
     }
     Ok(index)
@@ -121,7 +123,7 @@ pub(super) fn model(bytes: &[u8], key: &str) -> Result<Model, String> {
     if m.key != key {
         return Err("model key disagrees with catalogue".into());
     }
-    if !ISSUED.contains(&(key, m.product.as_str())) {
+    if !ISSUED.contains(&(key, m.product.as_str(), m.hardware.as_str())) {
         return Err("issued key reused for a different product".into());
     }
     if m.slot != Slot::Gps {

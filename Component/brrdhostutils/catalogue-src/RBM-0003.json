@@ -1,6 +1,7 @@
 {
   "key": "RBM-0003",
   "product": "VFAN UBX-G7020KT and VK-162",
+  "hardware": "u-blox 7",
   "slot": "gps",
   "status": "current",
   "positive_usb": {"vendor_id": "1546", "product_id": "01a7"},

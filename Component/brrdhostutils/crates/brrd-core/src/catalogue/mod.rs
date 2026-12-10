@@ -2,8 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Macawi LLC
 //! A complete authenticated snapshot of the host package's model catalogue.
 mod format;
+mod matching;
 use ed25519_dalek::{Signature, VerifyingKey};
 pub use format::{Model, Status, Strength, UsbRule};
+pub use matching::{Attachment, Match};
 use rustix::fs::{Mode, OFlags, open, openat};
 use sha2::{Digest, Sha256};
 use std::{

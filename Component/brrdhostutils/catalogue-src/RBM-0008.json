@@ -1,6 +1,7 @@
 {
   "key": "RBM-0008",
   "product": "Adafruit Ultimate GPS Breakout - 66 channel w/10 Hz updates - PA1616S",
+  "hardware": "MediaTek MTK3339",
   "slot": "gps",
   "status": "current",
   "positive_usb": {"vendor_id": "10c4", "product_id": "ea60"},

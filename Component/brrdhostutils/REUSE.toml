@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Macawi LLC
+version = 1
+
+[[annotations]]
+path = ["catalogue-src/RBM-0003.json", "catalogue-src/RBM-0008.json"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Macawi LLC"
+SPDX-License-Identifier = "AGPL-3.0-or-later"

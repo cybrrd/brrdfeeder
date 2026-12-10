@@ -1,0 +1,13 @@
+{
+  "key": "RBM-0003",
+  "product": "VFAN UBX-G7020KT and VK-162",
+  "slot": "gps",
+  "status": "current",
+  "positive_usb": {"vendor_id": "1546", "product_id": "01a7"},
+  "negative_usb": {"vendor_id": "10c4", "product_id": "ea60"},
+  "strength": "identified",
+  "profile_revision": "1",
+  "profile": "USB u-blox 7 puck for the position and time job. Both listed products share this issued model key.",
+  "notes": "The recorded USB pair identifies the supported puck family. It does not establish a fix, trusted time, or engine use. Broader legacy family rules are unqualified.",
+  "instructions": "Leave an existing working receiver and its legacy mapping in place. The puck remains supported but is discouraged for new installations."
+}

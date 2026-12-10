@@ -270,3 +270,65 @@ fn parser_properties() {
     let deep = b"[".repeat(2048);
     assert!(format::index(&deep).is_err());
 }
+
+#[test]
+fn supplied_key_signer_and_reviewed_models() {
+    use std::process::Command;
+    let temp = Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let root = temp.path();
+    let pem = root.join("ephemeral.pem");
+    let component = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert!(
+        Command::new("openssl")
+            .args(["genpkey", "-algorithm", "ED25519", "-out"])
+            .arg(&pem)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let public = Command::new("openssl")
+        .args(["pkey", "-in"])
+        .arg(&pem)
+        .args(["-pubout", "-outform", "DER"])
+        .output()
+        .unwrap();
+    assert!(public.status.success());
+    let key = VerifyingKey::from_bytes(public.stdout[12..].try_into().unwrap()).unwrap();
+    let path = root.join("signed");
+    let result = Command::new("python3")
+        .arg(component.join("tools/sign-catalogue.py"))
+        .arg(&pem)
+        .arg(component.join("catalogue-src"))
+        .arg(&path)
+        .output()
+        .unwrap();
+    fs::remove_file(pem).unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let c = verify(&path, &key).unwrap();
+    assert_eq!(c.models()[0].key, "RBM-0003");
+    assert_eq!(c.models()[1].strength, Strength::Candidate);
+    // Independent digest oracle over the exact bytes delivered by the signer.
+    let digest = Command::new("sha256sum")
+        .arg(path.join(INDEX))
+        .output()
+        .unwrap();
+    assert!(digest.status.success());
+    assert_eq!(
+        String::from_utf8(digest.stdout)
+            .unwrap()
+            .split_whitespace()
+            .next(),
+        Some(c.digest())
+    );
+    for entry in fs::read_dir(&path).unwrap() {
+        fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    fs::remove_dir(path).unwrap();
+}

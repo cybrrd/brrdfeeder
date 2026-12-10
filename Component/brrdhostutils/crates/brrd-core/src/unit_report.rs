@@ -299,6 +299,11 @@ fn inventory(lines: &mut Vec<String>, s: &Snapshot, clock: Clock<'_>) {
             },
         );
     }
+    let catalogued: std::collections::BTreeSet<_> = s
+        .model_evidence
+        .iter()
+        .map(|model| (&model.evidence.boot_id, model.attachment))
+        .collect();
     for d in &s.devices {
         let fresh = s.row_freshness(Some(&d.evidence), clock);
         lines.push(format!(
@@ -315,6 +320,13 @@ fn inventory(lines: &mut Vec<String>, s: &Snapshot, clock: Clock<'_>) {
             d.candidate_keys.join(", "),
             d.eligibility
         ));
+        if d.eligibility == Eligibility::Pending
+            && !catalogued.contains(&(&d.evidence.boot_id, d.attachment))
+        {
+            for key in &d.candidate_keys {
+                lines.push(format!("  Unconfirmed {key} candidate"));
+            }
+        }
         for (k, v) in &d.details {
             lines.push(format!("  {k}: {v}"));
         }

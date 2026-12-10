@@ -19,7 +19,7 @@ pub(super) fn clock(ms: u64) -> Clock<'static> {
     }
 }
 
-fn publish(
+pub(super) fn publish(
     w: &mut Writer,
     source: Source,
     kind: EventKind,

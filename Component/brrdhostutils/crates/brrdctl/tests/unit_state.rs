@@ -6,7 +6,7 @@ use brrd_core::{
     store::*,
     unit_report::{UnitReport, read_at},
 };
-use brrd_hostd::{Limits, Result, Writer};
+use brrd_hostd::{Limits, Result, Row, Writer};
 use ratatui::{Terminal, backend::TestBackend};
 use std::{
     path::{Path, PathBuf},
@@ -327,6 +327,109 @@ fn writer_states_and_source_evidence() -> Result<()> {
             "reboot without trusted UTC: missing {line}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn device_only_candidates_in_both_displays() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("unit.db");
+    let mut w = Writer::open(
+        &path,
+        "boot-A",
+        "candidate-test",
+        stamp(1),
+        Limits::default(),
+    )?;
+    let mut bridge = Device {
+        evidence: w.head().evidence.clone(),
+        attachment: 2,
+        bus: Bus::Usb,
+        kind: DeviceKind::Receiver,
+        details: [("descriptor".into(), "10c4:ea60".into())].into(),
+        candidate_keys: vec!["RBM-0008".into()],
+        slot: Some(Slot::Gps),
+        eligibility: Eligibility::Pending,
+        owner: Owner::Unknown,
+    };
+    let catalogue = ModelEvidence {
+        evidence: bridge.evidence.clone(),
+        attachment: 2,
+        catalogue_digest: "a".repeat(64),
+        candidate_keys: bridge.candidate_keys.clone(),
+        eligibility: Eligibility::Pending,
+        match_inputs: Default::default(),
+        preference_rank: None,
+        profile_revision: None,
+    };
+    let check = |name, expected: &[&str]| -> Result<()> {
+        let report = compare(name, &path, clock(100), &[])?;
+        let actual: Vec<_> = report
+            .lines()
+            .filter(|line| line.starts_with("  Unconfirmed "))
+            .collect();
+        assert_eq!(actual, expected, "{name}");
+        Ok(())
+    };
+    let publish_rows = |w: &mut Writer, time, rows| {
+        publish(
+            w,
+            Source::Host,
+            EventKind::InventoryComplete,
+            time,
+            "Observed USB inventory",
+            serde_json::json!({"covered_source":"host","epoch":1}),
+            rows,
+        )
+    };
+    let one = "  Unconfirmed RBM-0008 candidate";
+    let two = "  Unconfirmed RBM-0003 candidate";
+    publish_rows(&mut w, 2, vec![Row::Device(bridge.clone())])?;
+    w.stop(stamp(3))?;
+    let snapshot = Reader::open(&path)?.snapshot()?;
+    assert_eq!(
+        snapshot.writer_status(clock(100)).state,
+        WriterState::Stopped
+    );
+    assert_eq!(snapshot.devices.len(), 1);
+    assert!(snapshot.model_evidence.is_empty());
+    check("device only", &[one])?;
+    let mut w = Writer::open(&path, "boot-A", "next-writer", stamp(4), Limits::default())?;
+    bridge.candidate_keys.insert(0, "RBM-0003".into());
+    publish_rows(&mut w, 5, vec![Row::Device(bridge.clone())])?;
+    check("two device candidates", &[two, one])?;
+    for (i, eligibility) in [
+        Eligibility::Eligible,
+        Eligibility::Refused,
+        Eligibility::Faulted,
+        Eligibility::Unassigned,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        bridge.eligibility = eligibility;
+        publish_rows(&mut w, 6 + i as u64, vec![Row::Device(bridge.clone())])?;
+        check("non-pending eligibility", &[])?;
+    }
+    bridge.eligibility = Eligibility::Pending;
+    bridge.candidate_keys.clear();
+    publish_rows(&mut w, 10, vec![Row::Device(bridge.clone())])?;
+    check("empty candidates", &[])?;
+    bridge.candidate_keys = vec!["RBM-0003".into()];
+    publish_rows(
+        &mut w,
+        11,
+        vec![Row::Device(bridge.clone()), Row::Model(catalogue)],
+    )?;
+    check("catalogue takes precedence", &[one])?;
+    bridge.attachment = 3;
+    publish_rows(&mut w, 12, vec![Row::Device(bridge.clone())])?;
+    check("catalogue scoped to its attachment", &[two, one])?;
+    w.stop(stamp(13))?;
+    let mut w = Writer::open(&path, "boot-B", "after-reboot", stamp(1), Limits::default())?;
+    bridge.attachment = 2;
+    publish_rows(&mut w, 2, vec![Row::Device(bridge)])?;
+    check("attachment number reused after reboot", &[two, two, one])?;
     Ok(())
 }
 

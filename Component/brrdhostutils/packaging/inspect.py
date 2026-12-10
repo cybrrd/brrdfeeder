@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# SPDX-FileCopyrightText: 2026 Macawi LLC
+# SPDX-FileCopyrightText: 2026 cyBRRD Corporation
 """Check both package archives before unpacking. Run against the target dpkg database."""
 from email.parser import BytesParser
 from pathlib import Path, PurePosixPath

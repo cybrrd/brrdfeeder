@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# SPDX-FileCopyrightText: 2026 Macawi LLC
+# SPDX-FileCopyrightText: 2026 cyBRRD Corporation
 """Emit the workspace licence and notices from the locked target dependency tree."""
 from html.parser import HTMLParser
 import json
@@ -23,6 +23,7 @@ while pending:
         pending.extend(d["pkg"] for d in nodes[ident]["deps"]
                        if any(k["kind"] is None for k in d["dep_kinds"]))
 print("brrdhostutils\nCopyright 2026 Macawi LLC\n")
+print((Path(root) / "NOTICE").read_text())
 print((Path(root) / "LICENSE").read_text())
 class NoticeText(HTMLParser):
     def handle_data(self, data):

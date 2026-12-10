@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# SPDX-FileCopyrightText: 2026 Macawi LLC
+# SPDX-FileCopyrightText: 2026 cyBRRD Corporation
 set -euo pipefail
 [[ $# == 2 ]] || { echo 'usage: build.sh {amd64|arm64} OUTPUT' >&2; exit 2; }
 case $1 in

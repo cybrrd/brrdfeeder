@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# SPDX-FileCopyrightText: 2026 Macawi LLC
+# SPDX-FileCopyrightText: 2026 cyBRRD Corporation
 """Keep a synthetic receiver open and acknowledge one test byte per checkpoint."""
 import os
 

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# SPDX-FileCopyrightText: 2026 Macawi LLC
+# SPDX-FileCopyrightText: 2026 cyBRRD Corporation
 set -eu
 if [ "$1" = remove ]; then
     systemctl --quiet disable --now brrd-hostd.service

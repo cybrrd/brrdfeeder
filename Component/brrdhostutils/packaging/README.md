@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- SPDX-FileCopyrightText: 2026 Macawi LLC -->
+<!-- SPDX-FileCopyrightText: 2026 cyBRRD Corporation -->
 # Building the host package
 
 From the checkout root, with the workspace's pinned Rust toolchain and locked Cargo cache already provisioned, run

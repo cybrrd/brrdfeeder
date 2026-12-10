@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Macawi LLC
+set -eu
+if [ "$1" = remove ]; then
+    systemctl daemon-reload
+fi
+if [ "$1" = purge ] && [ -d /var/lib/brrd-hostd ]; then
+    rm -f -- /var/lib/brrd-hostd/state.db /var/lib/brrd-hostd/state.db-wal /var/lib/brrd-hostd/state.db-shm
+    rmdir -- /var/lib/brrd-hostd
+fi

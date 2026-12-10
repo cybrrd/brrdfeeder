@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Macawi LLC -->
+# Building the host package
+
+From the checkout root, with the workspace's pinned Rust toolchain and locked Cargo cache already provisioned, run
+
+```sh
+bash Component/brrdhostutils/packaging/build.sh arm64 /var/tmp/host-package
+```
+
+Use `amd64` for the x86-64 fixture. Supply a private output directory. The builder uses the GNU target and target-prefixed GCC (including its libc development files), the Rust standard library for the target, Python 3.11+, gzip and dpkg-deb. On the existing native ARM release runner use the same arm64 command. Build dependencies must be provisioned before going offline. Each run retains a fresh target and stage. SOURCE_DATE_EPOCH defaults to the checked-out commit time. The Debian version follows the host daemon crate.
+
+The payload installs the CLI and terminal UI in /usr/bin, the observer in /usr/libexec, its system unit under /usr/lib/systemd/system, the catalogue under /usr/share/brrdhostutils/catalogue and licensing and change information under /usr/share/doc/brrdhostutils. Tracked release files placed in the component's catalogue/ directory are packaged together. The builder does not sign or verify model files.
+
+The system service starts at installation. Its locked system account writes /var/lib/brrd-hostd/state.db. Local users can read the database and its WAL sidecars. Removal keeps this directory. Purge deletes the three known database files and removes the empty directory. Unexpected files cause a visible purge failure and are preserved. The service identity is retained to prevent UID reuse.
+
+Run `python3 Component/brrdhostutils/packaging/reproduce.py amd64 arm64` for two independent clean builds of HEAD. Each package is inspected before comparing its digest.

@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Macawi LLC
+set -eu
+if [ "$1" = configure ]; then
+    systemd-sysusers --inline 'u brrd-hostd - "BRRD host observer" /nonexistent /usr/sbin/nologin'
+    systemctl daemon-reload
+    if [ -z "${2:-}" ]; then
+        systemctl enable --now brrd-hostd.service
+    else
+        systemctl try-restart brrd-hostd.service
+    fi
+fi

@@ -143,7 +143,7 @@ fn writer_states_and_source_evidence() -> Result<()> {
         coverage(&mut w, source, 1000, false)?;
     }
     slots(&mut w, 1000)?;
-    compare(
+    let empty = compare(
         "running, empty inventory",
         &path,
         clock(2000),
@@ -155,6 +155,15 @@ fn writer_states_and_source_evidence() -> Result<()> {
             "Engine GPS report: Unavailable",
         ],
     )?;
+    for line in [
+        "Host coverage: Observing | epoch 1 | last positive 1000 ms | deadline 61000 ms",
+        "Inventory: no devices observed",
+    ] {
+        assert!(
+            empty.lines().any(|row| row == line),
+            "empty inventory: missing {line}"
+        );
+    }
     inventory(&mut w, 2000)?;
     containers(&mut w, 2000, false)?;
     engine(&mut w, 2000, 2000)?;
@@ -292,23 +301,32 @@ fn writer_states_and_source_evidence() -> Result<()> {
             "Attachment 1: Last known",
         ],
     )?;
-    compare(
+    let reboot = compare(
         "reboot without trusted UTC",
         &path,
         Clock {
             boot: "boot-B",
-            ms: 1,
+            // A mistaken subtraction across boots would yield a plausible age.
+            ms: later + 10_000,
             trusted_utc_ms: None,
         },
         &[
             "Writer: PreviousBoot",
-            "age unknown",
             "sample age unknown",
             "History:",
             "age unverified",
             "Last known Active",
         ],
     )?;
+    for line in [
+        "Last writer witness: 86403002 ms on boot boot-A | age unknown",
+        "  Last known | Host Reconcile | age unknown | revision 14",
+    ] {
+        assert!(
+            reboot.lines().any(|row| row == line),
+            "reboot without trusted UTC: missing {line}"
+        );
+    }
     Ok(())
 }
 

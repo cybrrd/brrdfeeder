@@ -561,3 +561,37 @@ fn scroll_stops_at_last_full_viewport() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn local_store_in_both_binaries() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("observations.db");
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    let mut w = Writer::open(
+        &path,
+        boot.trim(),
+        "local-test",
+        stamp(1),
+        Limits::default(),
+    )?;
+    engine(&mut w, 1000, 500)?;
+    w.stop(stamp(2000))?;
+
+    let result = std::process::Command::new("python3")
+        .arg("-B")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../brrd-config/tests/unit_store_check.py"
+        ))
+        .arg(env!("CARGO"))
+        .arg(env!("CARGO_BIN_EXE_brrdctl"))
+        .arg(&path)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(())
+}

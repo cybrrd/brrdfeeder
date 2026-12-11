@@ -163,6 +163,10 @@ fn render(s: &Snapshot, clock: Clock<'_>) -> UnitReport {
             }
         ),
     ];
+    lines.push(match active_catalogue(s) {
+        Some(digest) => format!("Catalogue: {digest}"),
+        None => "Catalogue: no verified catalogue".into(),
+    });
     lines.push(format!("Read at {} ms on boot {}", clock.ms, clock.boot));
     match status.state {
         WriterState::Stopped => lines.push(format!(
@@ -194,6 +198,52 @@ fn render(s: &Snapshot, clock: Clock<'_>) -> UnitReport {
     }
     lines.iter_mut().for_each(|line| *line = plain_label(line));
     UnitReport::Report(lines)
+}
+
+// Use the activation or invalidation in this pinned snapshot, including when
+// no devices are attached. After pruning, model changes or a checkpoint row
+// can be the only remaining witness (the same boundary as the A4 writer).
+fn active_catalogue(s: &Snapshot) -> Option<&str> {
+    for event in s.events.iter().rev() {
+        match event.kind {
+            EventKind::CatalogueActivated => {
+                return event.payload.detail.get("catalogue_digest")?.as_str();
+            }
+            EventKind::SourceInvalidated
+                if event.source == Source::Host
+                    && event.payload.detail.get("covered_source")?.as_str() == Some("host") =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        for change in event
+            .payload
+            .changes
+            .iter()
+            .rev()
+            .filter(|c| c.table == "model_evidence")
+        {
+            if let Some(row) = change.after.as_ref().or(change.before.as_ref()) {
+                return row.get("catalogue_digest")?.as_str();
+            }
+        }
+    }
+    s.replay_base
+        .first()?
+        .payload
+        .get("model_evidence")?
+        .first()?
+        .get("catalogue_digest")?
+        .as_str()
+}
+
+fn candidates(keys: &[String]) -> String {
+    if keys.is_empty() {
+        "(none)".into()
+    } else {
+        keys.join(", ")
+    }
 }
 
 fn coverage(lines: &mut Vec<String>, s: &Snapshot, clock: Clock<'_>) {
@@ -317,7 +367,7 @@ fn inventory(lines: &mut Vec<String>, s: &Snapshot, clock: Clock<'_>) {
         witness(lines, &d.evidence, fresh, clock);
         lines.push(format!(
             "  Candidates: {} | eligibility: {:?}",
-            d.candidate_keys.join(", "),
+            candidates(&d.candidate_keys),
             d.eligibility
         ));
         if d.eligibility == Eligibility::Pending
@@ -335,7 +385,7 @@ fn inventory(lines: &mut Vec<String>, s: &Snapshot, clock: Clock<'_>) {
         lines.push(format!(
             "Model evidence for attachment {}: {} ({:?})",
             r.attachment,
-            r.candidate_keys.join(", "),
+            candidates(&r.candidate_keys),
             r.eligibility
         ));
         if r.eligibility == Eligibility::Pending && r.candidate_keys.iter().any(|k| k == "RBM-0008")

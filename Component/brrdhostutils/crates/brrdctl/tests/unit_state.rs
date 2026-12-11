@@ -220,7 +220,7 @@ fn writer_states_and_source_evidence() -> Result<()> {
         clock(later + 1000),
         &[
             "Attachment 1: Current Receiver present",
-            "port owner: Engine",
+            "port owner: Unknown",
             "invocation engine-A",
             "Sensor state: Current Degraded",
             "Stale position. Measurements have not advanced since 1002000 UTC ms",
@@ -320,13 +320,169 @@ fn writer_states_and_source_evidence() -> Result<()> {
     )?;
     for line in [
         "Last writer witness: 86403002 ms on boot boot-A | age unknown",
-        "  Last known | Host Reconcile | age unknown | revision 14",
+        "  Last known | Host Reconcile | age unknown | revision 19",
     ] {
         assert!(
             reboot.lines().any(|row| row == line),
             "reboot without trusted UTC: missing {line}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn catalogue_witness_after_pruning() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("unit.db");
+    let mut w = Writer::open(
+        &path,
+        "boot-A",
+        "fixture",
+        stamp(0),
+        Limits {
+            age_s: 1,
+            ..Limits::default()
+        },
+    )?;
+    let digest = "c".repeat(64);
+    let model = ModelEvidence {
+        evidence: w.head().evidence.clone(),
+        attachment: 1,
+        catalogue_digest: digest.clone(),
+        candidate_keys: vec![],
+        match_inputs: Default::default(),
+        eligibility: Eligibility::Unassigned,
+        profile_revision: None,
+        preference_rank: None,
+    };
+    publish(
+        &mut w,
+        Source::Host,
+        EventKind::DeviceSeen,
+        1,
+        "Observed USB device",
+        serde_json::json!({"attachment":1,"slot":null}),
+        vec![Row::Model(model)],
+    )?;
+    w.running(stamp(2000))?;
+    let heading = format!("Catalogue: {digest}");
+    compare(
+        "checkpoint model",
+        &path,
+        clock(2000),
+        &[
+            &heading,
+            "Model evidence for attachment 1: (none) (Unassigned)",
+        ],
+    )?;
+    let removal = brrd_hostd::Observation {
+        kind: EventKind::DeviceRemoved,
+        source: Source::Host,
+        method: Method::Reconcile,
+        time: stamp(2001),
+        reason: "Device removed".into(),
+        detail: serde_json::from_value(serde_json::json!({"attachment":1,"slot":null}))?,
+        changes: vec![brrd_hostd::Mutation::Delete {
+            table: "model_evidence",
+            key: vec![
+                serde_json::json!("boot-A"),
+                serde_json::json!(1),
+                serde_json::json!(digest),
+            ],
+        }],
+    };
+    w.publish(&[removal], stamp(2001))?;
+    compare(
+        "removed model in retained history",
+        &path,
+        clock(2001),
+        &[&heading],
+    )?;
+    w.running(stamp(4000))?;
+    compare(
+        "no retained activation or model",
+        &path,
+        clock(4000),
+        &["Catalogue: no verified catalogue"],
+    )?;
+    Ok(())
+}
+
+#[test]
+fn active_catalogue_without_attachments() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("unit.db");
+    let mut w = Writer::open(&path, "boot-A", "fixture", stamp(1), Limits::default())?;
+    let digest = "b".repeat(64);
+    publish(
+        &mut w,
+        Source::Host,
+        EventKind::CatalogueActivated,
+        2,
+        "Verified catalogue activated",
+        serde_json::json!({"catalogue_digest":digest}),
+        vec![],
+    )?;
+    compare(
+        "activated without devices",
+        &path,
+        clock(3),
+        &[&format!("Catalogue: {digest}")],
+    )?;
+    publish(
+        &mut w,
+        Source::Host,
+        EventKind::SourceInvalidated,
+        4,
+        "Catalogue refused",
+        serde_json::json!({"covered_source":"host"}),
+        vec![],
+    )?;
+    let refused = compare(
+        "refused after activation",
+        &path,
+        clock(5),
+        &["Catalogue: no verified catalogue"],
+    )?;
+    assert!(!refused.contains(&digest));
+    Ok(())
+}
+
+#[test]
+fn verified_inventory_matches_the_recorded_catalogue() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("unit.db");
+    let mut w = Writer::open(&path, "boot-A", "fixture", stamp(1), Limits::default())?;
+    inventory(&mut w, 2)?;
+    let snapshot = Reader::open(&path)?.snapshot()?;
+    let activations: Vec<_> = snapshot
+        .events
+        .iter()
+        .filter(|e| e.kind == EventKind::CatalogueActivated)
+        .collect();
+    assert_eq!(activations.len(), 1);
+    let digest = "c8453699eba981dfe403287df0a1511537d7ffcd80cac87dfd322d589c63c9f1";
+    assert_eq!(activations[0].payload.detail["catalogue_digest"], digest);
+    assert_eq!(snapshot.model_evidence.len(), 2);
+    for (d, m) in snapshot.devices.iter().zip(&snapshot.model_evidence) {
+        assert_eq!(m.catalogue_digest, digest);
+        assert_eq!(m.attachment, d.attachment);
+        assert_eq!(m.evidence.revision, d.evidence.revision);
+        assert_eq!(m.candidate_keys, d.candidate_keys);
+        assert_eq!(m.eligibility, d.eligibility);
+        assert_eq!(m.preference_rank, None);
+        assert_eq!(m.match_inputs["bus"], "usb");
+    }
+    compare(
+        "verified digest",
+        &path,
+        clock(3),
+        &[
+            &format!("Catalogue: {digest}"),
+            "Model evidence for attachment 1: RBM-0003 (Eligible)",
+            "Model evidence for attachment 2: RBM-0008 (Pending)",
+        ],
+    )?;
     Ok(())
 }
 
@@ -393,10 +549,27 @@ fn device_only_candidates_in_both_displays() -> Result<()> {
     );
     assert_eq!(snapshot.devices.len(), 1);
     assert!(snapshot.model_evidence.is_empty());
+    let legacy = compare(
+        "legacy A2 bridge",
+        &path,
+        clock(100),
+        &[
+            "Catalogue: no verified catalogue",
+            "  Candidates: RBM-0008 | eligibility: Pending\n  Unconfirmed RBM-0008 candidate\n  descriptor: 10c4:ea60",
+        ],
+    )?;
+    assert!(!legacy.contains("Model evidence for attachment"));
     check("device only", &[one])?;
     let mut w = Writer::open(&path, "boot-A", "next-writer", stamp(4), Limits::default())?;
+    bridge.owner = Owner::Engine;
     bridge.candidate_keys.insert(0, "RBM-0003".into());
     publish_rows(&mut w, 5, vec![Row::Device(bridge.clone())])?;
+    compare(
+        "recorded device owner",
+        &path,
+        clock(100),
+        &["port owner: Engine"],
+    )?;
     check("two device candidates", &[two, one])?;
     for (i, eligibility) in [
         Eligibility::Eligible,
@@ -415,6 +588,12 @@ fn device_only_candidates_in_both_displays() -> Result<()> {
     bridge.candidate_keys.clear();
     publish_rows(&mut w, 10, vec![Row::Device(bridge.clone())])?;
     check("empty candidates", &[])?;
+    compare(
+        "empty set",
+        &path,
+        clock(100),
+        &["Candidates: (none) | eligibility: Pending"],
+    )?;
     bridge.candidate_keys = vec!["RBM-0003".into()];
     publish_rows(
         &mut w,

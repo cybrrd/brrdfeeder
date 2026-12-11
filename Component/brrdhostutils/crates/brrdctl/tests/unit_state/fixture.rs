@@ -105,39 +105,68 @@ pub(super) fn slots(w: &mut Writer, time: u64) -> Result<()> {
     )
 }
 pub(super) fn inventory(w: &mut Writer, time: u64) -> Result<()> {
+    // SHA-256 of the signed index for the checked-in catalogue-src entries.
+    let digest = "c8453699eba981dfe403287df0a1511537d7ffcd80cac87dfd322d589c63c9f1";
+    if w.last_catalogue_digest() != Some(digest) {
+        publish(
+            w,
+            Source::Host,
+            EventKind::CatalogueActivated,
+            time,
+            "Verified catalogue activated",
+            json!({"catalogue_digest":digest}),
+            vec![],
+        )?;
+    }
     let e = w.head().evidence.clone();
     let puck = Device {
         evidence: e.clone(),
         attachment: 1,
         bus: Bus::Usb,
         kind: DeviceKind::Receiver,
-        details: Default::default(),
+        details: [("descriptor".into(), "USB 001/001 1546:01a7".into())].into(),
         candidate_keys: vec!["RBM-0003".into()],
         slot: Some(Slot::Gps),
         eligibility: Eligibility::Eligible,
-        owner: Owner::Engine,
+        owner: Owner::Unknown,
     };
     let bridge = Device {
         attachment: 2,
         eligibility: Eligibility::Pending,
         owner: Owner::Unknown,
         candidate_keys: vec!["RBM-0008".into()],
+        details: [("descriptor".into(), "USB 001/002 10c4:ea60".into())].into(),
         ..puck.clone()
     };
-    let model = ModelEvidence {
-        evidence: e.clone(),
-        attachment: 2,
-        catalogue_digest: "a".repeat(64),
-        candidate_keys: bridge.candidate_keys.clone(),
-        match_inputs: [
-            ("vendor_id".into(), "10c4".into()),
-            ("product_id".into(), "ea60".into()),
-        ]
-        .into(),
-        eligibility: Eligibility::Pending,
-        profile_revision: None,
-        preference_rank: None,
-    };
+    for (device, vendor, product, profile) in [
+        (puck, "1546", "01a7", Some("1".to_owned())),
+        (bridge, "10c4", "ea60", None),
+    ] {
+        let model = ModelEvidence {
+            evidence: e.clone(),
+            attachment: device.attachment,
+            catalogue_digest: digest.into(),
+            candidate_keys: device.candidate_keys.clone(),
+            match_inputs: [
+                ("bus".into(), "usb".into()),
+                ("vendor_id".into(), vendor.into()),
+                ("product_id".into(), product.into()),
+            ]
+            .into(),
+            eligibility: device.eligibility,
+            profile_revision: profile,
+            preference_rank: None,
+        };
+        publish(
+            w,
+            Source::Host,
+            EventKind::DeviceSeen,
+            time,
+            "Receiver candidate observed",
+            json!({"attachment":device.attachment,"slot":device.slot}),
+            vec![Row::Device(device), Row::Model(model)],
+        )?;
+    }
     let slot = SlotStatus {
         evidence: e,
         slot: Slot::Gps,
@@ -159,12 +188,7 @@ pub(super) fn inventory(w: &mut Writer, time: u64) -> Result<()> {
         time,
         "Receiver present; port held by engine",
         json!({"covered_source":"host","epoch":1}),
-        vec![
-            Row::Device(puck),
-            Row::Device(bridge),
-            Row::Model(model),
-            Row::Slot(slot),
-        ],
+        vec![Row::Slot(slot)],
     )
 }
 pub(super) fn engine(w: &mut Writer, time: u64, sample: u64) -> Result<()> {

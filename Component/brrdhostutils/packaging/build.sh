@@ -52,7 +52,7 @@ python3 packaging/licenses.py "$triple" "$root" > "$doc/copyright"
 { printf 'brrdhostutils (%s) trixie; urgency=medium\n\n' "$version"
   printf '  * Package the host observation utilities.\n\n -- cyBRRD Development <dev@cybrrd.com>  %s\n' "$(LC_ALL=C date -Ru -d "@$SOURCE_DATE_EPOCH")"
 } | gzip -n -9 > "$doc/changelog.gz"
-for script in postinst prerm postrm; do
+for script in preinst postinst prerm postrm; do
     install -m 0755 "packaging/$script" "$stage/DEBIAN/$script"
 done
 cat > "$stage/DEBIAN/control" <<EOF

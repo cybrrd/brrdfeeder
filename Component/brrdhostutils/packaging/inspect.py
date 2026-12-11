@@ -33,7 +33,7 @@ for name in [*files, catalogue]:
 
 for flag, entries, dirs in [
     ("--fsys-tarfile", files, directories),
-    ("--ctrl-tarfile", {"control": 0o644, "postinst": 0o755, "prerm": 0o755, "postrm": 0o755}, {"."}),
+    ("--ctrl-tarfile", {"control": 0o644, "preinst": 0o755, "postinst": 0o755, "prerm": 0o755, "postrm": 0o755}, {"."}),
 ]:
     seen = set()
     with tarfile.open(fileobj=io.BytesIO(deb(flag)), mode="r:") as archive:

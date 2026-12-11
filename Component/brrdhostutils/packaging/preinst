@@ -1,0 +1,40 @@
+#!/usr/bin/perl
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 cyBRRD Corporation
+use strict;
+use warnings;
+
+exit 0 unless $ARGV[0] eq 'install' || $ARGV[0] eq 'upgrade';
+my $name = 'brrd-hostd';
+my @user = getpwnam($name);
+my @group = getgrnam($name);
+exit 0 unless @user || @group;
+sub refuse { die "brrdhostutils: existing brrd-hostd user or group is not the locked observer identity\n" }
+
+@user && @group && $user[1] =~ /^(?:x$|[!*])/ && $user[3] == $group[2] &&
+    $user[6] eq 'BRRD host observer' && $user[7] eq '/nonexistent' &&
+    !-e $user[7] && !-l $user[7] && $user[8] eq '/usr/sbin/nologin' &&
+    !$group[3] or refuse();
+
+my %limits;
+open(my $defs, '<', '/etc/login.defs') or refuse();
+while (<$defs>) {
+    $limits{$1} = $2 if /^\s*((?:SYS_)?(?:UID|GID)_(?:MIN|MAX))\s+(\d+)\b/;
+}
+for my $entry (['UID', $user[2]], ['GID', $user[3]]) {
+    my ($type, $id) = @$entry;
+    my $min = $limits{"SYS_${type}_MIN"} // 101;
+    my $max = $limits{"SYS_${type}_MAX"} // (($limits{"${type}_MIN"} // 1000) - 1);
+    $id > 0 && $id >= $min && $id <= $max or refuse();
+}
+open(my $shadow, '<', '/etc/shadow') or refuse();
+my @matches = grep { /^brrd-hostd:/ } <$shadow>;
+@matches == 1 && $matches[0] =~ /^brrd-hostd:[!*]/ or refuse();
+# A shared primary GID, aliased UID/GID or supplementary membership grants
+# access beyond the dedicated identity created by systemd-sysusers.
+while (my @u = getpwent()) {
+    refuse() if $u[0] ne $name && ($u[2] == $user[2] || $u[3] == $group[2]);
+}
+while (my @g = getgrent()) {
+    refuse() if $g[0] ne $name && ($g[2] == $group[2] || grep { $_ eq $name } split ' ', $g[3]);
+}

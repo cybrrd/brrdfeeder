@@ -44,6 +44,15 @@ def state():
     return result.stdout if result.returncode == 0 else "absent"
 
 run("systemctl", "is-system-running", "--wait", expected=None)
+mode = sys.argv[1]
+if mode in ("login", "system-login", "group"):
+    from guards import account
+    account(mode, package, run, state)
+    sys.exit(0)
+if mode == "purge":
+    from guards import purge
+    purge(package, run, store)
+    sys.exit(0)
 protected = [
     put("/etc/udev/rules.d/73-owner.rules", 'SUBSYSTEM=="tty", SYMLINK+="owner-gps"\n'),
     put("/var/lib/brrdfeeder-status/status.json", '{"version":1}\n'),
@@ -111,8 +120,8 @@ def checkpoint(label):
                for parent in Path(member).parents}
     parents.update(("/var/lib/dpkg/info", "/var/lib/dpkg/updates"))
     for path, (old, new) in delta.items():
-        if path == os.ttyname(slave) and old and new:
-            assert old[:4] == new[:4], path
+        if path in (os.ttyname(slave), "/dev/tty") and old and new:
+            assert old[:4] == new[:4] and old[5:] == new[5:], path
             continue
         if path.startswith(("/run/", "/var/log/journal/", "/var/lib/dpkg/info/brrdhostutils.")):
             continue
@@ -170,7 +179,6 @@ def reader(label):
     save(evidence / (label + "-read.json"), [before, after])
     assert before == after
 
-mode = sys.argv[1]
 if mode == "lifecycle":
     install()
     active()
@@ -205,6 +213,13 @@ if mode == "lifecycle":
     run("dpkg", "--purge", "brrdhostutils")
     assert not store.exists() and state() == "absent"
     checkpoint("08-purge")
+    uid = run("id", "-u", "brrd-hostd").stdout
+    install()
+    active()
+    assert run("id", "-u", "brrd-hostd").stdout == uid
+    checkpoint("09-after-purge-install")
+    run("dpkg", "--purge", "brrdhostutils")
+    checkpoint("10-final-purge")
 elif mode == "recovery":
     path = put("/run/systemd/system/brrd-hostd.service.d/fail.conf", "[Service]\nExecStartPre=/bin/false\nRestart=no\n")
     failure = install(expected=None)

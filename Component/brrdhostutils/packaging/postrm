@@ -1,11 +1,64 @@
-#!/bin/sh
+#!/usr/bin/perl
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 cyBRRD Corporation
-set -eu
-if [ "$1" = remove ]; then
-    systemctl daemon-reload
-fi
-if [ "$1" = purge ] && [ -d /var/lib/brrd-hostd ]; then
-    rm -f -- /var/lib/brrd-hostd/state.db /var/lib/brrd-hostd/state.db-wal /var/lib/brrd-hostd/state.db-shm
-    rmdir -- /var/lib/brrd-hostd
-fi
+use strict;
+use warnings;
+use Errno qw(ENOENT);
+use Fcntl qw(O_RDONLY O_DIRECTORY O_NOFOLLOW :mode);
+
+if ($ARGV[0] eq 'remove') {
+    exec '/usr/bin/systemctl', 'daemon-reload';
+    die "brrdhostutils: cannot reload the service manager\n";
+}
+exit 0 unless $ARGV[0] eq 'purge';
+
+my $path = '/var/lib/brrd-hostd';
+my %known = map { $_ => 1 } qw(state.db state.db-wal state.db-shm);
+sub refuse { die "brrdhostutils: cannot purge $path: $_[0]\n" }
+
+# Pin the directory before inspecting it. A dangling link is an error too.
+my $dir;
+unless (sysopen($dir, $path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)) {
+    exit 0 if $! == ENOENT;
+    refuse("expected a real state directory ($!)");
+}
+my @dir = stat($dir);
+my $uid = getpwnam('brrd-hostd');
+my $gid = getgrnam('brrd-hostd');
+defined($uid) && defined($gid) && $uid > 0 && $gid > 0 &&
+    @dir && $dir[4] == $uid && $dir[5] == $gid && S_IMODE($dir[2]) == 0755
+    or refuse('unexpected directory owner, group or mode');
+chdir($dir) or refuse("cannot enter directory ($!)");
+
+sub members {
+    opendir(my $entries, '.') or refuse("cannot list directory ($!)");
+    my @names = grep { $_ ne '.' && $_ ne '..' } readdir($entries);
+    closedir($entries) or refuse("cannot finish listing directory ($!)");
+    for my $name (@names) {
+        my @st = lstat($name);
+        $known{$name} && @st && S_ISREG($st[2]) && $st[3] == 1
+            or refuse('unexpected entry in state directory');
+    }
+    return @names;
+}
+members();
+# The service UID owns this 0755 directory. Seal it against entry swaps,
+# including through existing directory descriptors, then revalidate.
+chown(0, 0, $dir) == 1 or refuse("cannot secure directory ($!)");
+my $done = eval {
+    my @sealed = stat($dir);
+    @sealed && S_IMODE($sealed[2]) == 0755 or refuse('directory mode changed');
+    my @names = members();
+    my @live = lstat($path);
+    @live && $live[0] == $dir[0] && $live[1] == $dir[1] or refuse('directory changed');
+    for my $name (@names) {
+        unlink($name) or refuse("cannot remove $name ($!)");
+    }
+    rmdir($path) or refuse("cannot remove directory ($!)");
+    1;
+};
+unless ($done) {
+    my $reason = $@;
+    chown($uid, $gid, $dir) == 1 or refuse('cannot restore directory owner');
+    die $reason;
+}

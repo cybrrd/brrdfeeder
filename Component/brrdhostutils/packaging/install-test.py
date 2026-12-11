@@ -13,7 +13,8 @@ arg = argparse.ArgumentParser()
 arg.add_argument("--package", type=Path)
 arg.add_argument("--output", type=Path, default=Path("/var/tmp"))
 arg.add_argument("--storage", type=Path, help="private root containing the preloaded storage and runroot")
-arg.add_argument("--case", choices=("lifecycle", "recovery", "enospc"), action="append")
+cases = ("lifecycle", "recovery", "enospc", "purge", "login", "system-login", "group")
+arg.add_argument("--case", choices=cases, action="append")
 args = arg.parse_args()
 work = Path(tempfile.mkdtemp(dir=args.output, prefix="hostutils-install-")).resolve()
 print(work, flush=True)
@@ -49,7 +50,7 @@ if not args.storage:
     run(*podman, "load", "--input", archive)
 run(*podman, "image", "inspect", "--format", "{{.Digest}} {{.Id}}", image)
 errors = []
-for case in args.case or ("lifecycle", "recovery", "enospc"):
+for case in args.case or cases:
     name = "hostutils-" + uuid.uuid4().hex
     evidence = work / case
     evidence.mkdir()

@@ -13,7 +13,6 @@ import termios
 import time
 import unittest
 
-BINARY = sys.argv.pop(1)
 
 class Screen:
     def __init__(self):
@@ -50,12 +49,12 @@ class Screen:
     def lines(self):
         return [''.join(row).rstrip() for row in self.cells]
 
-class TerminalTests(unittest.TestCase):
-    def launch(self, args=None, env=None):
+class PtyCase(unittest.TestCase):
+    def launch(self, args=None, env=None, cwd=None):
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
         before = termios.tcgetattr(slave)
-        process = subprocess.Popen(args or [BINARY], stdin=slave, stdout=slave, stderr=slave,
+        process = subprocess.Popen(args or [self.binary], stdin=slave, stdout=slave, stderr=slave, cwd=cwd,
                                    env=dict(os.environ, TERM='xterm', **(env or {})))
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
@@ -75,6 +74,17 @@ class TerminalTests(unittest.TestCase):
         self.assertIn(needle, output)
         return output
 
+    def wait_for(self, master, screen, predicate, timeout=2):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if select.select([master], [], [], 0.02)[0]:
+                screen.feed(os.read(master, 65536))
+            if predicate(screen.lines()):
+                return screen.lines()
+        self.fail('screen did not update: ' + repr(screen.lines()))
+
+
+class TerminalTests(PtyCase):
     def test_pty_exit_keys(self):
         for key in [b'0', b'q', b'\x03']:
             for page in [False, True]:
@@ -106,17 +116,9 @@ class TerminalTests(unittest.TestCase):
         self.assertNotEqual(os.geteuid(), 0)
         master, _, _, process = self.launch()
         screen = Screen()
-        def wait_for(predicate, timeout=2):
-            deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
-                if select.select([master], [], [], 0.02)[0]:
-                    screen.feed(os.read(master, 65536))
-                if predicate(screen.lines()):
-                    return screen.lines()
-            self.fail('screen did not update: ' + repr(screen.lines()))
-        wait_for(lambda lines: lines[2] == 'Status')
+        self.wait_for(master, screen, lambda lines: lines[2] == 'Status')
         os.write(master, b'\r')
-        lines = wait_for(lambda lines: any(line.startswith('Last reading: ') for line in lines))
+        lines = self.wait_for(master, screen, lambda lines: any(line.startswith('Last reading: ') for line in lines))
         self.assertEqual(lines[2], 'Status > System Info')
         self.assertTrue(any(line.startswith('CPU cores: ') and 'unavailable' not in line for line in lines))
         self.assertTrue(any(line.startswith('  /: ') and 'unavailable' not in line for line in lines))
@@ -124,7 +126,7 @@ class TerminalTests(unittest.TestCase):
         old_time = next(line for line in lines if line.startswith('Last reading: '))
         allocation = bytearray(512 * 1024 * 1024)
         allocation[::4096] = b'x' * (len(allocation) // 4096)
-        lines = wait_for(lambda lines: any(line.startswith('Memory: ') and line != old_memory for line in lines)
+        lines = self.wait_for(master, screen, lambda lines: any(line.startswith('Memory: ') and line != old_memory for line in lines)
                          and any(line.startswith('Last reading: ') and line != old_time for line in lines)
                          and any(re.fullmatch(r'CPU usage: [0-9]+%', line) for line in lines))
         self.assertTrue(any(re.fullmatch(r'CPU usage: [0-9]+%', line) for line in lines))
@@ -133,4 +135,5 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(process.wait(timeout=3), 0)
 
 if __name__ == '__main__':
+    TerminalTests.binary = sys.argv.pop(1)
     unittest.main()

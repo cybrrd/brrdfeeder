@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Macawi LLC
-use brrd_core::Snapshot;
+use brrd_core::{Snapshot, unit_report::UnitReport};
 use clap::{ColorChoice, CommandFactory, Parser, Subcommand, error::ErrorKind};
 use std::{
     ffi::OsString,
@@ -15,6 +15,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Commands {
+    /// Read the observed unit state
+    Unit,
     /// Show system information
     Status {
         /// Report CPU, memory and disk information
@@ -28,6 +30,22 @@ enum Commands {
 pub fn run(
     args: impl IntoIterator<Item = impl Into<OsString>>,
     measure: impl FnOnce() -> Snapshot,
+    output: &mut impl Write,
+    errors: &mut impl Write,
+) -> io::Result<u8> {
+    run_with_unit(
+        args,
+        measure,
+        brrd_core::unit_report::read_local,
+        output,
+        errors,
+    )
+}
+
+pub fn run_with_unit(
+    args: impl IntoIterator<Item = impl Into<OsString>>,
+    measure: impl FnOnce() -> Snapshot,
+    unit: impl FnOnce() -> UnitReport,
     output: &mut impl Write,
     errors: &mut impl Write,
 ) -> io::Result<u8> {
@@ -48,6 +66,20 @@ pub fn run(
         }
     };
     match parsed.command {
+        Commands::Unit => match unit() {
+            UnitReport::Report(lines) => {
+                for line in lines {
+                    writeln!(output, "{line}")?;
+                }
+                Ok(0)
+            }
+            UnitReport::Refused(lines) => {
+                for line in lines {
+                    writeln!(errors, "{line}")?;
+                }
+                Ok(3)
+            }
+        },
         Commands::Status { system: false } => {
             let mut command = Cli::command();
             command.build();

@@ -192,3 +192,23 @@ fn help_and_errors_never_measure() {
         assert!(code == 0 || code == 2);
     }
 }
+
+#[test]
+fn unit_report_opens_only_the_requested_store() {
+    let dir = std::env::temp_dir().join(format!("unit-report-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("absent.db");
+    let output = Command::new(env!("CARGO_BIN_EXE_brrdctl"))
+        .env("BRRD_STATE_DB", &path)
+        .arg("unit")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        output.stdout,
+        b"Unit state: Store absent (observer has never run here)\nLast writer witness: unknown\n"
+    );
+    assert!(output.stderr.is_empty());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    std::fs::remove_dir(dir).unwrap();
+}

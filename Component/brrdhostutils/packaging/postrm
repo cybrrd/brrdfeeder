@@ -103,6 +103,9 @@ my @record = entries($journal);
 !@record || (@record == 1 && $record[0] eq 'state' && !$fresh)
     or refuse('unexpected purge journal contents');
 if ($fresh) {
+    # Make the journal name durable while the original state name is intact,
+    # including when this is a retry after mkdir.
+    persist($base);
     # Only root can place this validated directory in the journal. Persist
     # both sides of the rename before changing its ownership or its contents.
     rename($path, $pending) or refuse("cannot stage directory ($!)");

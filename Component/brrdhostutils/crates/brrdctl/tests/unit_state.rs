@@ -698,3 +698,20 @@ fn local_store_in_both_binaries() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires bubblewrap and unprivileged Linux namespaces"]
+fn observer_store_in_both_binaries() -> Result<()> {
+    let status = std::process::Command::new("python3")
+        .arg("-B")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../brrd-config/tests/observer_store_check.py"
+        ))
+        .arg(env!("CARGO"))
+        .arg(env!("CARGO_BIN_EXE_brrdctl"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .status()?;
+    assert!(status.success(), "observer-to-utilities check failed");
+    Ok(())
+}

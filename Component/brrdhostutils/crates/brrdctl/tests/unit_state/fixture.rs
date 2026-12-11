@@ -107,7 +107,8 @@ pub(super) fn slots(w: &mut Writer, time: u64) -> Result<()> {
 pub(super) fn inventory(w: &mut Writer, time: u64) -> Result<()> {
     // SHA-256 of the signed index for the checked-in catalogue-src entries.
     let digest = "c8453699eba981dfe403287df0a1511537d7ffcd80cac87dfd322d589c63c9f1";
-    if w.last_catalogue_digest() != Some(digest) {
+    let reconfirm = w.last_catalogue_digest() == Some(digest);
+    if !reconfirm {
         publish(
             w,
             Source::Host,
@@ -138,6 +139,7 @@ pub(super) fn inventory(w: &mut Writer, time: u64) -> Result<()> {
         details: [("descriptor".into(), "USB 001/002 10c4:ea60".into())].into(),
         ..puck.clone()
     };
+    let mut refreshed = Vec::new();
     for (device, vendor, product, profile) in [
         (puck, "1546", "01a7", Some("1".to_owned())),
         (bridge, "10c4", "ea60", None),
@@ -157,14 +159,37 @@ pub(super) fn inventory(w: &mut Writer, time: u64) -> Result<()> {
             profile_revision: profile,
             preference_rank: None,
         };
+        let attachment = device.attachment;
+        let slot = device.slot;
+        let reason = if device.eligibility == Eligibility::Pending {
+            "Shared bridge; receiver model unconfirmed"
+        } else {
+            "Receiver candidate observed"
+        };
+        let rows = [Row::Device(device), Row::Model(model)];
+        if reconfirm {
+            refreshed.extend(rows);
+        } else {
+            publish(
+                w,
+                Source::Host,
+                EventKind::DeviceSeen,
+                time,
+                reason,
+                json!({"attachment":attachment,"slot":slot}),
+                rows.into(),
+            )?;
+        }
+    }
+    if reconfirm {
         publish(
             w,
             Source::Host,
-            EventKind::DeviceSeen,
+            EventKind::Rollup,
             time,
-            "Receiver candidate observed",
-            json!({"attachment":device.attachment,"slot":device.slot}),
-            vec![Row::Device(device), Row::Model(model)],
+            "USB inventory reconfirmed",
+            json!({"start_ms":time,"end_ms":time,"count":refreshed.len()}),
+            refreshed,
         )?;
     }
     let slot = SlotStatus {
@@ -177,17 +202,25 @@ pub(super) fn inventory(w: &mut Writer, time: u64) -> Result<()> {
         selection: Selection::Legacy,
         state: SlotState::Active,
         mapped_gen: Some(4),
-        transport_ref: Some("legacy".into()),
+        transport_ref: Some("/run/brrdfeeder-gps/device".into()),
         engine_gen: Some(4),
         next_action: None,
     };
     publish(
         w,
         Source::Host,
-        EventKind::InventoryComplete,
+        if reconfirm {
+            EventKind::Rollup
+        } else {
+            EventKind::SlotChanged
+        },
         time,
-        "Receiver present; port held by engine",
-        json!({"covered_source":"host","epoch":1}),
+        "Engine holds receiver port; legacy GPS link observed",
+        if reconfirm {
+            json!({"start_ms":time,"end_ms":time,"count":1})
+        } else {
+            json!({"slot":"gps","binding_gen":slot.binding_gen})
+        },
         vec![Row::Slot(slot)],
     )
 }

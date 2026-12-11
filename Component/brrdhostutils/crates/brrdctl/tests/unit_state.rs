@@ -320,7 +320,7 @@ fn writer_states_and_source_evidence() -> Result<()> {
     )?;
     for line in [
         "Last writer witness: 86403002 ms on boot boot-A | age unknown",
-        "  Last known | Host Reconcile | age unknown | revision 19",
+        "  Last known | Host Reconcile | age unknown | revision 18",
     ] {
         assert!(
             reboot.lines().any(|row| row == line),
@@ -464,6 +464,15 @@ fn verified_inventory_matches_the_recorded_catalogue() -> Result<()> {
     let digest = "c8453699eba981dfe403287df0a1511537d7ffcd80cac87dfd322d589c63c9f1";
     assert_eq!(activations[0].payload.detail["catalogue_digest"], digest);
     assert_eq!(snapshot.model_evidence.len(), 2);
+    assert_eq!(
+        snapshot.devices[1].evidence.reason,
+        "Shared bridge; receiver model unconfirmed"
+    );
+    assert_eq!(
+        snapshot.slots[0].transport_ref.as_deref(),
+        Some("/run/brrdfeeder-gps/device")
+    );
+    assert_eq!(snapshot.events.last().unwrap().kind, EventKind::SlotChanged);
     for (d, m) in snapshot.devices.iter().zip(&snapshot.model_evidence) {
         assert_eq!(m.catalogue_digest, digest);
         assert_eq!(m.attachment, d.attachment);

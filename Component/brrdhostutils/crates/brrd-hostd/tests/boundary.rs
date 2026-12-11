@@ -176,3 +176,14 @@ echo LoadState=loaded
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires bubblewrap, Linux namespaces, OpenSSL and a private Cargo target directory"]
+fn verified_catalogue_observer() -> Result<()> {
+    let status = Command::new("python3")
+        .args(["-B", "../../tools/test-observer-catalogue.py", "-v"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .status()?;
+    assert!(status.success(), "real observer catalogue tests failed");
+    Ok(())
+}

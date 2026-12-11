@@ -289,8 +289,21 @@ pub(super) fn project(
         reason.push_str("; matching rule files: ");
         reason.push_str(&mapped.rules.join(", "));
     }
+    let refused_mapping = current.is_some_and(|d| d.eligibility == Eligibility::Refused);
     let state = if held {
         SlotState::Active
+    } else if !unavailable
+        && (current.is_none() || refused_mapping)
+        && !candidates.is_empty()
+        && candidates
+            .iter()
+            .all(|d| d.eligibility == Eligibility::Refused)
+    {
+        reason.push_str("; all observed GPS candidates are withdrawn");
+        SlotState::Unsupported
+    } else if refused_mapping {
+        reason.push_str("; mapped model is withdrawn for new use");
+        SlotState::Faulted
     } else if attach.is_some() {
         SlotState::Ready
     } else if unavailable || !candidates.is_empty() {

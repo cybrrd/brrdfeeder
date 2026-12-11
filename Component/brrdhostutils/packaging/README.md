@@ -16,4 +16,10 @@ The system service starts at installation. Its locked system account writes /var
 
 The service receives read-only directory binds for `/run/brrdfeeder-gps` and `/var/lib/brrdfeeder-status`. A newly created, otherwise readable file in either directory is readable by the running service. The GPS `state.json` and engine `startup.json` masks cover only those existing names.
 
+## Accepted limits
+
+**Mounts above the state directory.** Purge refuses a mount at or below `/var/lib/brrd-hostd` or its purge journal, `/var/lib/.brrdhostutils-purge`, including a mount on a known database file. Purge accepts mounts above these directories. Every path has a mounted ancestor, and `/var` or `/var/lib` can have its own filesystem. If an administrator mounts other data over an ancestor and the state directory there passes the ownership, mode and contents checks, purge removes that directory and its files as the package’s own state.
+
+**Unavailable account sources.** Installation stops if the configured name-service lookup disagrees with the local account files about the `brrd-hostd` user or group. If a source returns an error or times out, the lookup can return no record. When the local files also have no matching record, installation proceeds. A `brrd-hostd` account held only by the unavailable source can therefore go undetected during installation and appear when that source answers again.
+
 Run `python3 Component/brrdhostutils/packaging/reproduce.py amd64 arm64` for two independent clean builds of HEAD. Each package is inspected before comparing its digest.

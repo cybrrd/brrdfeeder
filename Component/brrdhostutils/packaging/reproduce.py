@@ -26,7 +26,7 @@ for attempt in ("first", "second"):
         out = work / f"{attempt}-{arch}"
         subprocess.run(["bash", packaging / "build.sh", arch, out], check=True)
         package, = out.glob("*.deb")
-        subprocess.run(["python3", packaging / "inspect.py", package], check=True)
+        subprocess.run(["python3", packaging / "inspect-package.py", package], check=True)
         digest = hashlib.sha256(package.read_bytes()).hexdigest()
         print(digest, package, flush=True)
         if previous.setdefault(arch, digest) != digest:

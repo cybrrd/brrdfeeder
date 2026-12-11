@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 cyBRRD Corporation
 
 """Run a supplied reference observer against live, disposable sources."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import sqlite3
 import time
@@ -42,11 +43,38 @@ fi
 exec /usr/lib/a5-tests/systemctl "$@"
 """, 0o755)
     run("install", "-m755", "/inputs/reference-observer", "/usr/lib/a5-tests/reference-observer")
+    # Let a process with the unit's actual credentials and mount view read
+    # both siblings after it has witnessed their absence.
+    siblings = [status.parent / "fixture-new", Path("/run/brrdfeeder-gps/fixture-new")]
+    ready = store / "fixture-scope-ready"
+    put("/usr/lib/a5-tests/check-siblings", """#!/bin/sh
+set -eu
+for f do test ! -e "$f"; done
+touch /var/lib/brrd-hostd/fixture-scope-ready
+for f do
+    for i in $(seq 1 100); do test -e "$f" && break; sleep 0.1; done
+    test "$(cat "$f")" = scope-observation
+    echo "Readable new sibling $f"
+done
+""", 0o755)
     put("/run/systemd/system/brrd-hostd.service.d/reference.conf",
         "[Service]\nBindReadOnlyPaths=/usr/lib/a5-tests/reference-observer:/usr/libexec/brrd-hostd\n"
-        "BindReadOnlyPaths=/usr/lib/a5-tests/console-query:/usr/bin/systemctl\n")
+        "BindReadOnlyPaths=/usr/lib/a5-tests/console-query:/usr/bin/systemctl\n"
+        "ExecStartPost=/usr/lib/a5-tests/check-siblings " + " ".join(map(str, siblings)) + "\n")
     Path("/dev/cybrrd_gps").symlink_to("/dev/null")
-    install()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        startup = pool.submit(install)
+        deadline = time.monotonic() + 40
+        while not ready.exists():
+            if startup.done():
+                startup.result()
+                raise AssertionError("scope witness did not start")
+            assert time.monotonic() < deadline, "scope witness timed out"
+            time.sleep(0.1)
+        for path in siblings:
+            path.write_text("scope-observation")
+        startup.result()
+    print("running unit read new GPS and engine status siblings", flush=True)
     expected = [(name, "observing", "[]") for name in ("containers", "engine", "host", "writer")]
     for satellites in (8, 11):
         if satellites != 8:

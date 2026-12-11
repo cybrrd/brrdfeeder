@@ -8,8 +8,48 @@ exit 0 unless $ARGV[0] eq 'install' || $ARGV[0] eq 'upgrade';
 my $name = 'brrd-hostd';
 my @user = getpwnam($name);
 my @group = getgrnam($name);
-exit 0 unless @user || @group;
 sub refuse { die "brrdhostutils: existing brrd-hostd user or group is not the locked observer identity\n" }
+
+# Consult both databases even if the configured lookup reports no such name.
+# Include numeric and membership collisions that NSS enumeration may hide.
+sub local_rows {
+    my ($file, $select) = @_;
+    open(my $fh, '<', $file) or refuse();
+    my @rows;
+    while (<$fh>) {
+        chomp;
+        my @fields = split /:/, $_, -1;
+        push @rows, \@fields if $select->(\@fields);
+    }
+    eof($fh) && close($fh) or refuse();
+    return @rows;
+}
+my @local_user = local_rows('/etc/passwd', sub {
+    my ($row) = @_;
+    return $row->[0] eq $name || (@user && $row->[2] =~ /^\d+$/ && $row->[2] == $user[2]) ||
+        (@group && $row->[3] =~ /^\d+$/ && $row->[3] == $group[2]);
+});
+my @local_group = local_rows('/etc/group', sub {
+    my ($row) = @_;
+    return $row->[0] eq $name || (@group && $row->[2] =~ /^\d+$/ && $row->[2] == $group[2]) ||
+        grep { $_ eq $name } split /,/, $row->[3];
+});
+exit 0 unless @user || @group || @local_user || @local_group;
+@user && @group && @local_user == 1 && @local_group == 1 or refuse();
+# Perl's getpwnam may substitute a shadow value when run as root. getent
+# exposes the passwd/group record itself for an exact comparison with files.
+sub agree {
+    my ($database, $key, $local) = @_;
+    open(my $fh, '-|', '/usr/bin/getent', $database, $key) or refuse();
+    my @rows = <$fh>;
+    close($fh) && @rows == 1 or refuse();
+    chomp($rows[0]);
+    $rows[0] eq join(':', @$local) or refuse();
+}
+agree('passwd', $name, $local_user[0]);
+agree('passwd', $user[2], $local_user[0]);
+agree('group', $name, $local_group[0]);
+agree('group', $group[2], $local_group[0]);
 
 @user && @group && $user[1] =~ /^(?:x$|[!*])/ && $user[3] == $group[2] &&
     $user[6] eq 'BRRD host observer' && $user[7] eq '/nonexistent' &&

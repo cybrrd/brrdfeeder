@@ -49,6 +49,10 @@ if mode in ("login", "system-login", "group"):
     from guards import account
     account(mode, package, run, state)
     sys.exit(0)
+if mode == "identities":
+    from guards import identities
+    identities(package, upgrade, run, state)
+    sys.exit(0)
 if mode == "purge":
     from guards import purge
     purge(package, run, store)

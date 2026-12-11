@@ -234,6 +234,51 @@ impl Writer {
     pub fn head(&self) -> &HistoryWindow {
         &self.head
     }
+    /// Recover the last verified activation from retained v1 history or a model
+    /// row in its checkpoint. An empty, fully pruned stream carries no digest.
+    pub fn last_catalogue_digest(&self) -> Option<&str> {
+        for event in self
+            .history
+            .suffix
+            .iter()
+            .rev()
+            .flat_map(|r| r.events.iter().rev())
+        {
+            if event.kind == EventKind::CatalogueActivated {
+                return event.payload.detail.get("catalogue_digest")?.as_str();
+            }
+            if event.kind == EventKind::SourceInvalidated
+                && event.source == Source::Host
+                && event
+                    .payload
+                    .detail
+                    .get("covered_source")
+                    .and_then(Value::as_str)
+                    == Some("host")
+            {
+                return None;
+            }
+            for change in event
+                .payload
+                .changes
+                .iter()
+                .rev()
+                .filter(|c| c.table == "model_evidence")
+            {
+                if let Some(row) = change.after.as_ref().or(change.before.as_ref()) {
+                    return row.get("catalogue_digest")?.as_str();
+                }
+            }
+        }
+        self.history
+            .base
+            .payload
+            .get("model_evidence")?
+            .first()?
+            .get("catalogue_digest")?
+            .as_str()
+    }
+
     pub fn current(&self) -> &BaseImages {
         &self.rows
     }
@@ -466,6 +511,29 @@ impl Writer {
                         }
                         validate_image(name, &data)?;
                         (name, key(name, &data)?, Some(data))
+                    }
+                    Mutation::ClearDeviceMatch {
+                        boot_id,
+                        attachment,
+                    } => {
+                        let device = rows["devices"]
+                            .iter()
+                            .find(|d| d["boot_id"] == *boot_id && d["attachment"] == *attachment)
+                            .ok_or("cannot invalidate an absent device")?;
+                        let mut row: Device =
+                            serde_json::from_value(serde_json::to_value(device)?)?;
+                        row.candidate_keys.clear();
+                        row.eligibility = Eligibility::Unassigned;
+                        row.slot = None;
+                        row.kind = DeviceKind::Peripheral;
+                        row.evidence.revision = head.head_rev;
+                        row.evidence.reason =
+                            "Last USB observation; catalogue classification invalidated".into();
+                        (
+                            "devices",
+                            vec![json!(boot_id), json!(attachment)],
+                            Some(image(&row)?),
+                        )
                     }
                     Mutation::Delete { table, key }
                         if matches!(

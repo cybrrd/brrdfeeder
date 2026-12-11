@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 mod observer;
 mod watch;
+use brrd_core::catalogue::{INSTALLED_DIR, VerifiedCatalogue};
 use brrd_core::store::{BATCH_MS, Method, RECONCILE_MS, WAL_RETRY_MS};
 use brrd_hostd::{Limits, Result, Stamp, Writer, new_token, wal_budget_blocked};
 use rustix::time::{ClockId, clock_gettime};
@@ -35,6 +36,10 @@ fn main() -> Result<()> {
     if args.next().is_some() {
         return Err("usage: brrd-hostd STORE".into());
     }
+    run(&path, Path::new(INSTALLED_DIR))
+}
+
+fn run(path: &Path, catalogue_dir: &Path) -> Result<()> {
     let mut signals = Signals::new([SIGINT, SIGTERM])?;
     let (send, stop) = mpsc::channel();
     thread::spawn(move || {
@@ -42,10 +47,12 @@ fn main() -> Result<()> {
             let _ = send.send(());
         }
     });
+    let loaded = VerifiedCatalogue::load(catalogue_dir);
+    let catalogue = loaded.as_ref().map_err(String::as_str);
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
     let id = new_token()?;
     let mut writer = loop {
-        match Writer::open(&path, boot.trim(), &id, now(), Limits::default()) {
+        match Writer::open(path, boot.trim(), &id, now(), Limits::default()) {
             Ok(w) => break w,
             Err(e) if wal_budget_blocked(e.as_ref()) => {
                 if stopping(&stop, WAL_RETRY_MS) {
@@ -55,8 +62,16 @@ fn main() -> Result<()> {
             Err(e) => return Err(e),
         }
     };
+    let mut activated = false;
     loop {
-        match observe(&mut writer, &stop) {
+        let result = (|| {
+            if !activated {
+                observer::activate(&mut writer, catalogue, now())?;
+                activated = true;
+            }
+            observe(&mut writer, &stop, catalogue)
+        })();
+        match result {
             Ok(()) => break,
             Err(e) if wal_budget_blocked(e.as_ref()) => {
                 let since = now();
@@ -96,10 +111,14 @@ fn stopping(stop: &mpsc::Receiver<()>, delay_ms: u64) -> bool {
     )
 }
 
-fn observe(writer: &mut Writer, stop: &mpsc::Receiver<()>) -> Result<()> {
+fn observe(
+    writer: &mut Writer,
+    stop: &mpsc::Receiver<()>,
+    catalogue: observer::Catalogue<'_>,
+) -> Result<()> {
     let mut sources = observer::LinuxStatus;
     let mut watch = watch::Watch::new(Path::new(observer::STATUS));
-    let mut host = observer::Host::default();
+    let mut host = observer::Host::new(catalogue);
     let mut engine_watch = watch::Watch::new(Path::new(
         "/run/systemd/units/invocation:brrdfeeder-engine.service",
     ));

@@ -15,7 +15,7 @@ use rusqlite::{Connection, OpenFlags, Transaction, types::ValueRef};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{fmt, path::Path};
-pub use validate::validate_image;
+pub use validate::{model_key, validate_image};
 
 pub const SCHEMA_VERSION: i64 = 1;
 pub const RECONCILE_MS: u64 = 45_000;

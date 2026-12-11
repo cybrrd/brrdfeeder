@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Macawi LLC
 use super::*;
+use brrd_core::catalogue::{Attachment, Match, VerifiedCatalogue};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -9,6 +10,8 @@ pub(super) struct Usb {
     pub number: u16,
     pub vendor: u16,
     pub product: u16,
+    pub driver: Option<String>,
+    pub product_name: Option<String>,
 }
 impl Usb {
     pub fn descriptor(&self) -> String {
@@ -17,31 +20,61 @@ impl Usb {
             self.bus, self.number, self.vendor, self.product
         )
     }
-    fn row(&self, evidence: Evidence, attachment: u64) -> Device {
-        let candidate = match (self.vendor, self.product) {
-            (0x1546, 0x01a7) => Some("RBM-0003"),
-            (0x10c4, 0xea60) => Some("RBM-0008"),
-            _ => None,
-        };
-        Device {
+    pub(super) fn match_model(&self, catalogue: &VerifiedCatalogue, in_use: Option<&str>) -> Match {
+        catalogue.match_attachment(
+            &Attachment {
+                bus: Some(Bus::Usb),
+                vendor_id: Some(&format!("{:04x}", self.vendor)),
+                product_id: Some(&format!("{:04x}", self.product)),
+                driver: self.driver.as_deref(),
+                descriptor: self.product_name.as_deref(),
+            },
+            in_use,
+        )
+    }
+
+    fn rows(
+        &self,
+        catalogue: Catalogue<'_>,
+        evidence: Evidence,
+        attachment: u64,
+    ) -> (Device, Option<ModelEvidence>) {
+        let model = catalogue.ok().map(|cat| {
+            let matched = self.match_model(cat, None);
+            ModelEvidence {
+                evidence: evidence.clone(),
+                attachment,
+                catalogue_digest: cat.digest().to_owned(),
+                candidate_keys: matched.candidate_keys,
+                match_inputs: matched.match_inputs,
+                eligibility: matched.eligibility,
+                profile_revision: matched.profile_revision,
+                preference_rank: None,
+            }
+        });
+        let candidates = model
+            .as_ref()
+            .map(|m| m.candidate_keys.clone())
+            .unwrap_or_default();
+        let gps = !candidates.is_empty();
+        let device = Device {
             evidence,
             attachment,
             bus: Bus::Usb,
-            kind: if candidate.is_some() {
+            kind: if gps {
                 DeviceKind::Receiver
             } else {
                 DeviceKind::Peripheral
             },
             details: BTreeMap::from([("descriptor".into(), self.descriptor())]),
-            candidate_keys: candidate.into_iter().map(str::to_owned).collect(),
-            slot: candidate.map(|_| Slot::Gps),
-            eligibility: if candidate.is_some() {
-                Eligibility::Pending
-            } else {
-                Eligibility::Unassigned
-            },
+            candidate_keys: candidates,
+            slot: gps.then_some(Slot::Gps),
+            eligibility: model
+                .as_ref()
+                .map_or(Eligibility::Unassigned, |m| m.eligibility),
             owner: Owner::Unknown,
-        }
+        };
+        (device, model)
     }
 }
 pub(super) struct Change {
@@ -53,11 +86,32 @@ pub(super) trait InventorySource {
     fn scan(&mut self) -> Result<Vec<Usb>>;
     fn drain(&mut self) -> Result<Vec<Change>>;
 }
-#[derive(Default)]
-pub(super) struct Inventory {
+pub(super) struct Inventory<'a> {
+    pub(super) catalogue: Catalogue<'a>,
     subscribed: bool,
 }
-impl Inventory {
+#[cfg(test)]
+impl Default for Inventory<'_> {
+    fn default() -> Self {
+        Self::new(Err("catalogue unavailable"))
+    }
+}
+impl<'a> Inventory<'a> {
+    pub(super) fn new(catalogue: Catalogue<'a>) -> Self {
+        Self {
+            subscribed: false,
+            catalogue,
+        }
+    }
+
+    fn host_coverage(&self, w: &Writer, good: bool, now: Stamp) -> Result<Observation> {
+        let mut event = coverage(w, Source::Host, good, Method::Reconcile, now)?;
+        if let Err(reason) = self.catalogue {
+            event.reason.push_str("; catalogue refused: ");
+            event.reason.push_str(reason);
+        }
+        Ok(event)
+    }
     pub(super) fn observe(
         &mut self,
         w: &mut Writer,
@@ -88,10 +142,7 @@ impl Inventory {
                     && c.coverage_state == CoverageState::Lost
             });
             if !lost {
-                w.publish(
-                    &[coverage(w, Source::Host, false, Method::Reconcile, now)?],
-                    now,
-                )?;
+                w.publish(&[self.host_coverage(w, false, now)?], now)?;
             }
             return Ok(false);
         };
@@ -116,7 +167,14 @@ impl Inventory {
                     .is_some_and(|rows| rows.contains_key(&event.usb.descriptor()))
                 && find(w, &event.usb)?.is_none()
             {
-                insert(w, &event.usb, Method::Reconcile, prior_pass, now)?;
+                insert(
+                    self.catalogue,
+                    w,
+                    &event.usb,
+                    Method::Reconcile,
+                    prior_pass,
+                    now,
+                )?;
             }
             if let Some(rows) = &mut desired {
                 if event.add {
@@ -127,7 +185,7 @@ impl Inventory {
             }
             let prior = find(w, &event.usb)?;
             if event.add && prior.is_none() {
-                insert(w, &event.usb, Method::Event, false, now)?;
+                insert(self.catalogue, w, &event.usb, Method::Event, false, now)?;
             }
             if !event.add
                 && let Some(row) = prior
@@ -145,22 +203,19 @@ impl Inventory {
                     && let Some(usb) = key.and_then(|k| rows.get(k))
                 {
                     confirmed.insert(usb.descriptor());
-                    if notified.contains(&usb.descriptor()) {
-                        continue;
-                    }
-                    rollup.push(put(Row::Device(
-                        usb.row(old.evidence.clone(), old.attachment),
-                    )));
+                    let (device, model) = usb.rows(self.catalogue, old.evidence, old.attachment);
+                    rollup.push(put(Row::Device(device)));
+                    rollup.extend(model.map(|m| put(Row::Model(m))));
                 } else {
                     remove(w, &old, Method::Reconcile, true, now)?;
                 }
             }
             for (key, usb) in &rows {
                 if !confirmed.contains(key) {
-                    insert(w, usb, Method::Reconcile, prior_pass, now)?;
+                    insert(self.catalogue, w, usb, Method::Reconcile, prior_pass, now)?;
                 }
             }
-            let mut out = vec![coverage(w, Source::Host, true, Method::Reconcile, now)?];
+            let mut out = vec![self.host_coverage(w, true, now)?];
             if !rollup.is_empty() {
                 out.push(record(
                     EventKind::Rollup,
@@ -229,31 +284,37 @@ fn event(
     };
     record(kind, Source::Host, method, now, reason, detail, changes)
 }
-fn insert(w: &mut Writer, usb: &Usb, method: Method, missed: bool, now: Stamp) -> Result<()> {
+fn insert(
+    catalogue: Catalogue<'_>,
+    w: &mut Writer,
+    usb: &Usb,
+    method: Method,
+    missed: bool,
+    now: Stamp,
+) -> Result<()> {
     let attachment = w
         .head()
         .head_seq
         .checked_add(1)
         .ok_or("attachment exhausted")?;
-    let row = usb.row(w.head().evidence.clone(), attachment);
-    w.publish(
-        &[event(
-            w,
-            &row,
-            method,
-            missed,
-            true,
-            now,
-            vec![put(Row::Device(row.clone()))],
-        )?],
-        now,
-    )
+    let (row, model) = usb.rows(catalogue, w.head().evidence.clone(), attachment);
+    let mut changes = vec![put(Row::Device(row.clone()))];
+    changes.extend(model.map(|m| put(Row::Model(m))));
+    w.publish(&[event(w, &row, method, missed, true, now, changes)?], now)
 }
 fn remove(w: &mut Writer, row: &Device, method: Method, missed: bool, now: Stamp) -> Result<()> {
     let mut changes = vec![Mutation::Delete {
         table: "devices",
         key: vec![json!(row.evidence.boot_id), json!(row.attachment)],
     }];
+    changes.extend(
+        stored::<ModelEvidence>(w, "model_evidence")?
+            .into_iter()
+            .filter(|m| {
+                m.evidence.boot_id == row.evidence.boot_id && m.attachment == row.attachment
+            })
+            .map(catalogue::forget),
+    );
     for mut slot in stored::<SlotStatus>(w, "slots")? {
         if slot.evidence.boot_id == row.evidence.boot_id && slot.attachment == Some(row.attachment)
         {

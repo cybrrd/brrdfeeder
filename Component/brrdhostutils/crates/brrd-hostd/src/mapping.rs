@@ -186,8 +186,32 @@ impl MappingSource for Legacy {
         })
     }
 }
+/// Pair an independently witnessed engine holder with passive model evidence.
+/// A withdrawn key previously identified on this attachment can survive a rule change.
+fn held_model(
+    catalogue: &brrd_core::catalogue::VerifiedCatalogue,
+    usb: &Usb,
+    previous: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let matched = usb.match_model(catalogue, previous);
+    if matched.retained_model.is_some() {
+        return (matched.retained_model, matched.warning);
+    }
+    if let [key] = matched.candidate_keys.as_slice()
+        && catalogue
+            .models()
+            .iter()
+            .any(|m| &m.key == key && m.strength == brrd_core::catalogue::Strength::Identified)
+    {
+        let current = usb.match_model(catalogue, Some(key));
+        return (Some(key.clone()), current.warning);
+    }
+    (None, None)
+}
+
 pub(super) fn project(
     w: &mut Writer,
+    catalogue: Option<&brrd_core::catalogue::VerifiedCatalogue>,
     src: &mut impl MappingSource,
     engine: Option<&Unit>,
     method: Method,
@@ -240,6 +264,24 @@ pub(super) fn project(
     } else {
         "Engine receiver unconfirmed".to_string()
     };
+    let mut model = None;
+    if held && let (Some(cat), Some(usb)) = (catalogue, mapped.usb.as_ref()) {
+        let previous = old
+            .filter(|s| {
+                s.evidence.boot_id == *boot
+                    && s.attachment == attach
+                    && s.state == SlotState::Active
+                    && s.binding_gen == generation
+                    && s.engine_gen == generation
+            })
+            .and_then(|s| s.model_key.as_deref());
+        let (key, warning) = held_model(cat, usb, previous);
+        model = key;
+        if let Some(warning) = warning {
+            reason.push_str("; ");
+            reason.push_str(&warning);
+        }
+    }
     if mapped.alias {
         reason.push_str("; legacy GPS link observed");
     }
@@ -247,8 +289,21 @@ pub(super) fn project(
         reason.push_str("; matching rule files: ");
         reason.push_str(&mapped.rules.join(", "));
     }
+    let refused_mapping = current.is_some_and(|d| d.eligibility == Eligibility::Refused);
     let state = if held {
         SlotState::Active
+    } else if !unavailable
+        && (current.is_none() || refused_mapping)
+        && !candidates.is_empty()
+        && candidates
+            .iter()
+            .all(|d| d.eligibility == Eligibility::Refused)
+    {
+        reason.push_str("; all observed GPS candidates are withdrawn");
+        SlotState::Unsupported
+    } else if refused_mapping {
+        reason.push_str("; mapped model is withdrawn for new use");
+        SlotState::Faulted
     } else if attach.is_some() {
         SlotState::Ready
     } else if unavailable || !candidates.is_empty() {
@@ -261,7 +316,7 @@ pub(super) fn project(
         slot: Slot::Gps,
         implemented: Flag(true),
         binding_gen: generation,
-        model_key: None,
+        model_key: model,
         attachment: attach,
         selection: if attach.is_some() {
             Selection::Legacy

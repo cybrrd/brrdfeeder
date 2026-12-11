@@ -10,6 +10,8 @@ fn puck() -> Usb {
         number: 2,
         vendor: 0x1546,
         product: 0x01a7,
+        driver: None,
+        product_name: None,
     }
 }
 fn bridge(n: u16) -> Usb {
@@ -18,6 +20,8 @@ fn bridge(n: u16) -> Usb {
         number: n,
         vendor: 0x10c4,
         product: 0xea60,
+        driver: None,
+        product_name: None,
     }
 }
 #[derive(Default)]
@@ -93,7 +97,9 @@ fn inventory_race_and_recovery() -> Result<()> {
         1
     );
     let mut link = Link { held: false };
-    mapping::project(&mut w, &mut link, None, Method::Reconcile, || stamp(10000))?;
+    mapping::project(&mut w, None, &mut link, None, Method::Reconcile, || {
+        stamp(10000)
+    })?;
     bus.scan = vec![bridge(4)];
     bus.fail = true;
     inv.observe(&mut w, &mut bus, true, || stamp(55000))?;
@@ -154,7 +160,7 @@ fn inventory_race_and_recovery() -> Result<()> {
     Ok(())
 }
 #[test]
-fn peripheral_and_shared_bridge() -> Result<()> {
+fn unverified_inventory_preserves_mapping_without_assigning_models() -> Result<()> {
     let (dir, mut w, mut src) = fixture()?;
     let mut inv = Inventory::default();
     let mut bus = BusSource {
@@ -164,7 +170,7 @@ fn peripheral_and_shared_bridge() -> Result<()> {
     inv.observe(&mut w, &mut bus, true, || stamp(10000))?;
     let mut link = Link { held: true };
     let unit = src.unit(ContainerName::Engine)?;
-    mapping::project(&mut w, &mut link, Some(&unit), Method::Event, || {
+    mapping::project(&mut w, None, &mut link, Some(&unit), Method::Event, || {
         stamp(10000)
     })?;
     let before = snapshot(&dir)?;
@@ -172,12 +178,16 @@ fn peripheral_and_shared_bridge() -> Result<()> {
         Usb {
             vendor: 1,
             product: 1,
+            driver: None,
+            product_name: None,
             number: 8,
             bus: 1,
         },
         Usb {
             vendor: 1,
             product: 2,
+            driver: None,
+            product_name: None,
             number: 9,
             bus: 1,
         },
@@ -187,25 +197,15 @@ fn peripheral_and_shared_bridge() -> Result<()> {
         bus.pending.push(Change { usb, add: true });
     }
     inv.observe(&mut w, &mut bus, false, || stamp(11000))?;
-    mapping::project(&mut w, &mut link, Some(&unit), Method::Event, || {
+    mapping::project(&mut w, None, &mut link, Some(&unit), Method::Event, || {
         stamp(11000)
     })?;
     let s = snapshot(&dir)?;
     assert_eq!(s.devices.len(), 5);
-    assert_eq!(
-        s.devices
-            .iter()
-            .filter(|d| d.slot.is_none() && d.eligibility == Eligibility::Unassigned)
-            .count(),
-        2
-    );
-    assert_eq!(
-        s.devices
-            .iter()
-            .filter(|d| d.candidate_keys == ["RBM-0008"] && d.eligibility == Eligibility::Pending)
-            .count(),
-        2
-    );
+    assert!(s.devices.iter().all(|d| d.slot.is_none()
+        && d.candidate_keys.is_empty()
+        && d.eligibility == Eligibility::Unassigned));
+    assert!(s.model_evidence.is_empty());
     assert_eq!(before.slots, s.slots);
     assert_eq!(s.slots[0].state, SlotState::Active);
     assert!(s.slots[0].model_key.is_none());
@@ -223,26 +223,41 @@ fn legacy_mapping() -> Result<()> {
     inv.observe(&mut w, &mut bus, true, || stamp(10000))?;
     let engine = units(&mut w, &mut src, [Method::Event; 2], || stamp(10000))?;
     let mut link = Link { held: false };
-    mapping::project(&mut w, &mut link, engine.as_ref(), Method::Event, || {
-        stamp(10000)
-    })?;
+    mapping::project(
+        &mut w,
+        None,
+        &mut link,
+        engine.as_ref(),
+        Method::Event,
+        || stamp(10000),
+    )?;
     let s = snapshot(&dir)?;
     let slot = &s.slots[0];
     assert!(slot.engine_gen.is_none());
     assert!(slot.mapped_gen.is_some() && slot.selection == Selection::Legacy);
     assert!(slot.evidence.reason.contains("99-fixture.rules"));
     link.held = true;
-    mapping::project(&mut w, &mut link, engine.as_ref(), Method::Event, || {
-        stamp(10100)
-    })?;
+    mapping::project(
+        &mut w,
+        None,
+        &mut link,
+        engine.as_ref(),
+        Method::Event,
+        || stamp(10100),
+    )?;
     import(&mut w, &mut src, Method::Event, || stamp(10100))?;
     let before = snapshot(&dir)?;
     assert!(before.slots[0].engine_gen.is_some() && before.slots[0].state == SlotState::Active);
     src.engine = Runtime::Stopped;
     let engine = units(&mut w, &mut src, [Method::Event; 2], || stamp(10200))?;
-    mapping::project(&mut w, &mut link, engine.as_ref(), Method::Event, || {
-        stamp(10200)
-    })?;
+    mapping::project(
+        &mut w,
+        None,
+        &mut link,
+        engine.as_ref(),
+        Method::Event,
+        || stamp(10200),
+    )?;
     let after = snapshot(&dir)?;
     let clock = Clock {
         boot: "B",
@@ -306,6 +321,7 @@ fn observer_write_boundary() -> Result<()> {
     let engine = units(&mut w, &mut src, [Method::Event; 2], || stamp(10100))?;
     mapping::project(
         &mut w,
+        None,
         &mut Link { held: true },
         engine.as_ref(),
         Method::Event,
@@ -357,6 +373,7 @@ fn frozen_sample_with_witnessed_holder() -> Result<()> {
         let engine = units(&mut w, &mut src, [Method::Reconcile; 2], || stamp(ms))?;
         mapping::project(
             &mut w,
+            None,
             &mut link,
             engine.as_ref(),
             Method::Reconcile,
@@ -431,6 +448,7 @@ fn recycled_device_number_cannot_confirm_use() -> Result<()> {
     let engine = src.unit(ContainerName::Engine)?;
     mapping::project(
         &mut w,
+        None,
         &mut ContainerOnly,
         Some(&engine),
         Method::Event,

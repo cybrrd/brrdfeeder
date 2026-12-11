@@ -27,6 +27,11 @@ impl Row {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mutation {
     Put(Box<Row>),
+    /// Withdraw catalogue-derived fields without reconfirming USB presence.
+    ClearDeviceMatch {
+        boot_id: String,
+        attachment: u64,
+    },
     Delete {
         table: &'static str,
         key: Vec<Value>,

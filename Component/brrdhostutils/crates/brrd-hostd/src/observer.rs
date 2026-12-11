@@ -4,6 +4,9 @@ use brrd_core::store::*;
 use brrd_hostd::{Mutation, Observation, Result, Row, Stamp, Writer};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+#[path = "catalogue.rs"]
+mod catalogue;
+pub(crate) use catalogue::{Catalogue, activate};
 #[path = "inventory.rs"]
 mod inventory;
 #[path = "linux_usb.rs"]
@@ -299,12 +302,18 @@ pub(crate) fn units(
 #[path = "observer_tests.rs"]
 mod tests;
 
-#[derive(Default)]
-pub(crate) struct Host {
-    inventory: inventory::Inventory,
+pub(crate) struct Host<'a> {
+    inventory: inventory::Inventory<'a>,
     usb: linux_usb::LinuxUsb,
 }
-impl Host {
+impl<'a> Host<'a> {
+    pub(crate) fn new(catalogue: Catalogue<'a>) -> Self {
+        Self {
+            inventory: inventory::Inventory::new(catalogue),
+            usb: Default::default(),
+        }
+    }
+
     pub(crate) fn observe(
         &mut self,
         w: &mut Writer,
@@ -320,6 +329,13 @@ impl Host {
         method: Method,
         now: impl Fn() -> Stamp,
     ) -> Result<()> {
-        mapping::project(w, &mut mapping::Legacy, engine, method, now)
+        mapping::project(
+            w,
+            self.inventory.catalogue.ok(),
+            &mut mapping::Legacy,
+            engine,
+            method,
+            now,
+        )
     }
 }

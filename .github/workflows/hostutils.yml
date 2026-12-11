@@ -30,3 +30,73 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test component
         run: cargo test --workspace --locked
+
+  namespace-tests:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    defaults:
+      run:
+        working-directory: Component/brrdhostutils
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision isolated component toolchain
+        working-directory: .
+        run: bash .github/scripts/setup-hostutils.sh
+      - name: Install namespace-test dependencies
+        working-directory: .
+        run: |
+          packages=()
+          command -v bwrap >/dev/null 2>&1 || packages+=(bubblewrap)
+          command -v openssl >/dev/null 2>&1 || packages+=(openssl)
+          command -v python3 >/dev/null 2>&1 || packages+=(python3)
+          if ((${#packages[@]})); then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends "${packages[@]}"
+          fi
+      - name: Allow unprivileged user namespaces
+        working-directory: .
+        run: |
+          # Ephemeral runner only: these tests require unprivileged Linux user namespaces.
+          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run every ignored test
+        run: |
+          set -euo pipefail
+          for program in bwrap openssl python3; do
+            if ! command -v "$program" >/dev/null 2>&1; then
+              case "$program" in
+                bwrap) echo 'bubblewrap (bwrap) is required but missing from PATH' >&2 ;;
+                openssl) echo 'OpenSSL (openssl) is required but missing from PATH' >&2 ;;
+                python3) echo 'Python 3 (python3) is required but missing from PATH' >&2 ;;
+              esac
+              exit 1
+            fi
+          done
+          if ! bwrap --unshare-user --unshare-pid --unshare-net --unshare-ipc --unshare-uts \
+              --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 -- /usr/bin/true; then
+            echo 'unprivileged Linux user namespaces or bubblewrap namespace setup is unavailable (check AppArmor)' >&2
+            exit 1
+          fi
+          actual="$(cargo test --workspace --locked -- --ignored --list |
+            awk -F': test$' '/: test$/{print $1}' | LC_ALL=C sort)"
+          expected=$'executable_write_boundary\nheld_snapshot_recovers_or_records_an_interrupted_restart\npanic_probe\nverified_catalogue_observer'
+          if [[ "$actual" != "$expected" ]]; then
+            echo 'ignored-test set differs from the tests this step runs' >&2
+            diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") || true
+            exit 1
+          fi
+          cargo test --workspace --locked -- --ignored --exact executable_write_boundary
+          cargo test --workspace --locked -- --ignored --exact held_snapshot_recovers_or_records_an_interrupted_restart
+          cargo test --workspace --locked -- --ignored --exact verified_catalogue_observer
+          # The fourth ignored test is an intentional panic helper run by its passing parent.
+          parent_log=$(mktemp)
+          trap 'rm -f "$parent_log"' EXIT
+          cargo test --package brrd-config --test terminal pty_panic_restores -- --exact | tee "$parent_log"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$parent_log" >/dev/null || {
+            echo 'pty_panic_restores did not run exactly once' >&2
+            exit 1
+          }

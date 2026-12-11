@@ -147,6 +147,7 @@ dependencies = [
  "crossterm",
  "insta",
  "ratatui",
+ "rustix",
 ]
 
 [[package]]

@@ -8,11 +8,30 @@ use brrd_config::{
 use brrd_core::SystemReader;
 use crossterm::event::Event;
 use ratatui::{Terminal, backend::CrosstermBackend};
-use std::io;
+use std::{
+    io::{self, Write},
+    process::ExitCode,
+};
+
+const TERMINAL_GONE: u8 = 3;
 
 fn run() -> io::Result<()> {
     let _guard = TerminalGuard::enter()?;
-    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    let mut stdout = io::stdout();
+    let mut sink = io::sink();
+    let mut terminal = Terminal::new(CrosstermBackend::new(&mut stdout as &mut dyn Write))?;
+    let result = event_loop(&mut terminal);
+
+    // Ratatui's Drop prints cursor restoration errors to stderr, which may
+    // itself be the disconnected tty. Handle the write while it is fallible.
+    if let Err(error) = terminal.show_cursor() {
+        *terminal.backend_mut() = CrosstermBackend::new(&mut sink);
+        return result.and(Err(error));
+    }
+    result
+}
+
+fn event_loop(terminal: &mut Terminal<CrosstermBackend<impl Write>>) -> io::Result<()> {
     let mut app = App::new(SystemReader::default());
     let events = events::start();
     loop {
@@ -28,6 +47,17 @@ fn run() -> io::Result<()> {
         }
     }
 }
-fn main() -> io::Result<()> {
-    run()
+fn main() -> io::Result<ExitCode> {
+    match run() {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
+            ) || rustix::io::Errno::from_io_error(&error) == Some(rustix::io::Errno::IO) =>
+        {
+            Ok(ExitCode::from(TERMINAL_GONE))
+        }
+        Err(error) => Err(error),
+    }
 }

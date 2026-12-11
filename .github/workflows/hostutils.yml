@@ -58,11 +58,25 @@ jobs:
             sudo apt-get update
             sudo apt-get install --yes --no-install-recommends "${packages[@]}"
           fi
-      - name: Allow unprivileged user namespaces
+      - name: Allow unprivileged user namespaces when restricted
         working-directory: .
         run: |
-          # Ephemeral runner only: these tests require unprivileged Linux user namespaces.
-          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+          # Ephemeral Ubuntu 24.04 runner only: these tests require unprivileged Linux user namespaces.
+          # Revisit before Ubuntu 26.04: its default /usr/bin/bwrap profile applies regardless of this setting.
+          key=kernel.apparmor_restrict_unprivileged_userns
+          key_file=${HOSTUTILS_APPARMOR_SYSCTL:-/proc/sys/$key}
+          if [[ ! -e $key_file ]]; then
+            printf '%s is absent; changing nothing\n' "$key"
+          else
+            IFS= read -r value < "$key_file"
+            printf '%s is %s\n' "$key" "$value"
+            if [[ $value != 0 ]]; then
+              sudo sysctl -w "$key=0"
+              printf '%s changed from %s to 0\n' "$key" "$value"
+            else
+              printf '%s already 0; changing nothing\n' "$key"
+            fi
+          fi
       - name: Run every ignored test
         run: |
           set -euo pipefail
@@ -76,27 +90,71 @@ jobs:
               exit 1
             fi
           done
-          if ! bwrap --unshare-user --unshare-pid --unshare-net --unshare-ipc --unshare-uts \
-              --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 -- /usr/bin/true; then
-            echo 'unprivileged Linux user namespaces or bubblewrap namespace setup is unavailable (check AppArmor)' >&2
+          probe_dir=$(mktemp -d)
+          log=
+          trap 'rm -f ${log:-} "$probe_dir/work/result"; rmdir "$probe_dir/work/mnt" "$probe_dir/work" "$probe_dir" 2>/dev/null || true' EXIT
+          # Cover all test namespaces, loopback, a writable bind and a tmpfs mount;
+          # catalogue verification and PTY behavior are covered only by the tests themselves.
+          if ! output=$(bwrap --unshare-user --unshare-pid --unshare-net --unshare-ipc --unshare-uts \
+              --cap-add CAP_SYS_ADMIN --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+              --symlink usr/bin /bin --symlink usr/sbin /sbin --bind "$probe_dir" /probe \
+              -- /usr/bin/sh -c 'set -eu
+                mkdir -p /probe/work/mnt
+                mount -t tmpfs tmpfs /probe/work/mnt
+                printf mount-ok > /probe/work/mnt/mounted
+                /usr/bin/python3 -c "import socket; s=socket.socket(); s.bind((\"127.0.0.1\",0)); s.close()"
+                printf probe-ok > /probe/work/result
+                test -f /probe/work/mnt/mounted' 2>&1); then
+            printf '%s\n' "$output" >&2
+            echo 'bubblewrap namespace, private-network, writable-bind or mount probe failed' >&2
             exit 1
           fi
+          if [[ ! -f $probe_dir/work/result ]]; then
+            echo 'bubblewrap writable-bind or mount result is missing' >&2
+            exit 1
+          fi
+          printf '%s\n' "$output"
+          tests=(
+            'executable_write_boundary:direct'
+            'held_snapshot_recovers_or_records_an_interrupted_restart:direct'
+            'panic_probe:parent'
+            'verified_catalogue_observer:direct'
+          )
+          expected="$(printf '%s\n' "${tests[@]%:*}" | LC_ALL=C sort)"
           actual="$(cargo test --workspace --locked -- --ignored --list |
             awk -F': test$' '/: test$/{print $1}' | LC_ALL=C sort)"
-          expected=$'executable_write_boundary\nheld_snapshot_recovers_or_records_an_interrupted_restart\npanic_probe\nverified_catalogue_observer'
           if [[ "$actual" != "$expected" ]]; then
             echo 'ignored-test set differs from the tests this step runs' >&2
             diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") || true
             exit 1
           fi
-          cargo test --workspace --locked -- --ignored --exact executable_write_boundary
-          cargo test --workspace --locked -- --ignored --exact held_snapshot_recovers_or_records_an_interrupted_restart
-          cargo test --workspace --locked -- --ignored --exact verified_catalogue_observer
+          for spec in "${tests[@]}"; do
+            name=${spec%:*}
+            dispatch=${spec##*:}
+            if [[ $dispatch == parent ]]; then
+              continue
+            fi
+            log=$(mktemp)
+            if ! cargo test --workspace --locked -- --ignored --exact "$name" | tee "$log"; then
+              echo "$name: test invocation failed" >&2
+              exit 1
+            fi
+            passed=$(awk '/^test result: ok\. [0-9]+ passed;/{sum += $4} END{print sum+0}' "$log")
+            if [[ $passed != 1 ]]; then
+              echo "$name: expected exactly one passing test, got $passed" >&2
+              exit 1
+            fi
+            grep -Fx "test $name ... ok" "$log" >/dev/null || {
+              echo "$name: exact test name did not pass" >&2
+              exit 1
+            }
+            rm -f "$log"
+            log=
+          done
           # The fourth ignored test is an intentional panic helper run by its passing parent.
-          parent_log=$(mktemp)
-          trap 'rm -f "$parent_log"' EXIT
-          cargo test --package brrd-config --test terminal pty_panic_restores -- --exact | tee "$parent_log"
-          grep -F 'test result: ok. 1 passed; 0 failed;' "$parent_log" >/dev/null || {
+          log=$(mktemp)
+          cargo test --package brrd-config --test terminal pty_panic_restores -- --exact | tee "$log"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$log" >/dev/null || {
             echo 'pty_panic_restores did not run exactly once' >&2
             exit 1
           }

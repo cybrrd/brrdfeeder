@@ -10,6 +10,13 @@ import shutil
 import subprocess
 import tempfile
 
+def failed_test(code, text, expected):
+    # With --nocapture, concurrent test output can split a live status line.
+    # The harness prints its final list after every test has joined.
+    summary = re.search(r'(?m)^failures:\n((?:    [^\n]+\n)+)\ntest result: FAILED\.', text)
+    return code == 101 and summary is not None and '    ' + expected in summary[1].splitlines()
+
+
 ROOT = Path(__file__).resolve().parents[5]
 with tempfile.TemporaryDirectory(prefix='ble-config-mutants-') as tmp:
     root = Path(tmp)
@@ -49,7 +56,7 @@ with tempfile.TemporaryDirectory(prefix='ble-config-mutants-') as tmp:
         path.write_text(original[:index]+original[index:].replace(before,after,1))
         code,text = run(label)
         path.write_text(original)
-        killed = code != 0 and test+' ... FAILED' in text and 'test result: FAILED' in text
+        killed = failed_test(code, text, 'node_config::tests::'+test) and 'test result: FAILED' in text
         records.append(dict(control=label,killed=killed,exit=code))
         assert killed,label+' survived or failed before assertions: '+text
         print(label+': KILLED',flush=True)
@@ -68,7 +75,7 @@ with tempfile.TemporaryDirectory(prefix='ble-config-mutants-') as tmp:
         path.write_text(original.replace(before,after,1))
         code,text = run(label)
         path.write_text(original)
-        killed = code == 101 and 'hotplug_finite_allowlist_and_a728_reason ... FAILED' in text
+        killed = failed_test(code, text, 'rid_ble::hotplug_tests::hotplug_finite_allowlist_and_a728_reason')
         records.append(dict(control=label,killed=killed,exit=code))
         assert killed,label+' survived or failed before assertions: '+text
         print(label+': KILLED',flush=True)
@@ -85,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix='ble-config-mutants-') as tmp:
     command[6] = 'hotplug_running_auto_to_off_after_documented_restart_without_receipt'
     code,text = run('runtime-off-ignored')
     path.write_text(original)
-    killed = code == 101 and command[6]+' ... FAILED' in text
+    killed = failed_test(code, text, 'rid_ble::hotplug_tests::'+command[6])
     records.append(dict(control='runtime-off-ignored',killed=killed,exit=code))
     assert killed,'runtime OFF guard mutant survived: '+text
     print('runtime-off-ignored: KILLED',flush=True)

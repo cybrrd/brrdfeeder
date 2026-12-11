@@ -166,7 +166,7 @@ lsusb() {
             info = config.stat(); raw = config.read_bytes()
             master, slave = pty.openpty(); target = os.ttyname(slave); os.close(slave)
             link.symlink_to(target)
-            state = {'master': master, 'guard': (), 'opens': [], 'closes': [], 'reports': [], 'disconnected': False, 'replugged': False}
+            state = {'master': master, 'replacement': (), 'opens': [], 'closes': [], 'reports': [], 'disconnected': False, 'replugged': False}
             real_open = gps.open_gps
             real_close = gps.close_gps
             real_read = gps.os.read
@@ -176,7 +176,9 @@ lsusb() {
             def read_fixture(fd, count):
                 data = real_read(fd, count)
                 if not state['disconnected']:
-                    # Disconnect after receipt of old diagnostics + a partial fix.
+                    # Reserve the next receiver before releasing the old PTY.
+                    # Other users of devpts can free lower numbers at any time.
+                    state['replacement'] = pty.openpty()
                     os.close(state['master']); state['master'] = None
                     link.unlink(); state['disconnected'] = True
                 return data
@@ -192,11 +194,10 @@ lsusb() {
                 if status == 'gps-waiting' and not state['disconnected']:
                     os.write(state['master'], sentence('GPGSV,1,1,01,01,10,100,20')+GOOD[:cut])
                 elif status == 'gps-missing' and not state['replugged']:
-                    # Occupy the old PTY number so the replacement uses a NEW path.
-                    state['guard'] = pty.openpty()
-                    master, slave = pty.openpty()
+                    master, slave = state['replacement']
                     self.assertNotEqual(os.ttyname(slave), target)
                     link.symlink_to(os.ttyname(slave)); os.close(slave)
+                    state['replacement'] = ()
                     state['master'] = master; state['replugged'] = True
                 elif status == 'gps-waiting' and state['replugged']:
                     # The old tail must not combine with a previous receiver's prefix.
@@ -229,7 +230,7 @@ lsusb() {
                     (Path(os.environ['P0_EVIDENCE'])/'gps-hotplug-journal.log').write_text(journal.getvalue())
             finally:
                 if state['master'] is not None: os.close(state['master'])
-                for fd in state['guard']: os.close(fd)
+                for fd in state['replacement']: os.close(fd)
 
     def test_device_identity_detects_symlink_replacement(self):
         self.assertTrue(hasattr(gps, 'device_matches'), 'no open-device identity check')

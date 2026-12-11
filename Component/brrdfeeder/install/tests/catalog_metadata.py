@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 cyBRRD Corporation
+"""Resource requirements for the offline contracts, keyed by catalog name."""
+CAPABILITIES = frozenset(("pty", "process-groups", "containers", "quadlet", "loopback-ifindex"))
+CLASSES = ("safe", "own-copy", "alone")
+
+# bash -n only parses its argument, including scripts which would use devices.
+# All other commands require an explicit declaration.
+ENTRIES = {
+    'single-lockfile': ('alone', ()),
+    'uninstall-writer-paths': ('safe', ()),
+    'reuse-lint': ('alone', ()),
+    'actionlint': ('safe', ()),
+    'oauth-refresh-test-contract': ('safe', ()),
+    'image-override-test-contract': ('safe', ()),
+    'enrollment-refusal-test-contract': ('safe', ()),
+    'ble-hotplug-test-contract': ('safe', ()),
+    'wifi-capture-identity-test-contract': ('safe', ()),
+    'device-code-confirm-test-contract': ('safe', ()),
+    'credential-renewal-test-contract': ('safe', ()),
+    'gps-runtime-test-contract': ('safe', ()),
+    'gps-hotplug-test-contract': ('safe', ('pty',)),
+    'gps-hotplug-test-first-fix': ('safe', ('pty',)),
+    'gps-usb-id-test-contract': ('safe', ('pty',)),
+    'gps-usb-id-test-autodetect': ('alone', ('pty',)),
+    'directory-modes-test-contract': ('safe', ()),
+    'lock-on-test-contract': ('safe', ()),
+    'role-language-test-contract': ('alone', ()),
+    'ownership-test-contract': ('safe', ()),
+    'github-scaffold-test-contract': ('safe', ()),
+    'github-scaffold-test-release': ('own-copy', ()),
+    'build-sequence-test-contract': ('safe', ()),
+    'public-ci-test-contract': ('alone', ()),
+    'package-console-test-package': ('safe', ()),
+    'uninstall-test-contract': ('safe', ()),
+    'install-log-test-contract': ('alone', ('process-groups',)),
+    'gps-position-test-contract': ('safe', ()),
+    'brrdfeeder-naming-test-contract': ('alone', ()),
+    'pi-native-p0-test-contract': ('own-copy', ('pty',)),
+    'pi-native-p0-test-ble': ('own-copy', ()),
+    'pi-native-p0-test-gps-diagnostics': ('own-copy', ()),
+    'pi-native-p0-test-gps-hotplug': ('own-copy', ('pty',)),
+    'ble-rfkill-test-contract': ('safe', ()),
+    'oneliner-A-test-contract': ('safe', ()),
+    'simple-uninstall-test-contract': ('safe', ()),
+    'simple-uninstall-test-behavior': ('own-copy', ('pty',)),
+    'uninstall-state-test-contract': ('safe', ()),
+    'installer-vcgencmd-test-safety': ('alone', ('process-groups',)),
+    'installer-vcgencmd-test-contract': ('alone', ('process-groups',)),
+    'd44-rework-test-friday': ('safe', ()),
+    'd44-rework-test-helper-upgrade': ('safe', ()),
+    'self-update-2026-09-29-test-integration': ('safe', ()),
+    'launcher': ('safe', ()),
+    'helper5-test_validator': ('safe', ()),
+    'helper5-test_preimages': ('safe', ()),
+    'test-image-identity': ('safe', ()),
+    'test-build-arm64': ('safe', ()),
+    'bt-dongle-gate': ('safe', ()),
+    'quadlet-cidfile': ('safe', ('quadlet',)),
+    'memory-host-contracts': ('safe', ('quadlet',)),
+    'memory-controller-contracts': ('safe', ()),
+    'verbose': ('own-copy', ()),
+    'console': ('own-copy', ()),
+    'console-vet': ('own-copy', ()),
+    'release': ('alone', ()),
+    'release-vet': ('own-copy', ()),
+    'rust-shutdown-signals': ('alone', ()),
+    'rust-workspace': ('alone', ('loopback-ifindex', 'pty')),
+    'memory-mutations': ('own-copy', ('quadlet',)),
+    'ble-hotplug-test-mutations': ('own-copy', ()),
+    'ble-hotplug-test-config-mutations': ('alone', ()),
+    'wifi-capture-identity-test-mutations': ('alone', ()),
+    'device-code-confirm-test-mutations': ('alone', ()),
+    'installer-ux-test-mutations': ('own-copy', ('pty',)),
+    'gps-hotplug-test-mutations': ('safe', ('pty',)),
+    'lock-on-test-mutations': ('safe', ()),
+    'github-scaffold-test-mutations': ('own-copy', ()),
+    'source-date-test-mutations': ('safe', ()),
+    'simple-uninstall-test-mutations': ('own-copy', ('pty',)),
+    'uninstall-state-test-mutations': ('alone', ('containers',)),
+    'pi-native-p0-test-mutations': ('own-copy', ()),
+    'ble-rfkill-run-proof': ('alone', ('process-groups', 'pty')),
+    'run-go-proofs': ('own-copy', ()),
+    'run-rework-proofs': ('own-copy', ()),
+    'run-helper5-io-proofs': ('own-copy', ()),
+    'run-policy-proofs': ('own-copy', ()),
+    'run-rust-proofs': ('alone', ('loopback-ifindex', 'pty')),
+    'container-timeout': ('alone', ('containers',)),
+    'gps-runtime-start': ('alone', ('containers',)),
+    'ownership-image-packaging': ('alone', ('containers',)),
+    'uninstall-wtmpdb': ('alone', ('containers',)),
+    'uninstall-state': ('alone', ('containers',)),
+    'installer-ux-sudoers': ('alone', ('containers', 'pty')),
+    'installer-ux-full': ('alone', ('containers', 'pty')),
+    'interrupted-install': ('alone', ('containers',)),
+    'naming-compat': ('alone', ('containers',)),
+    'release-real-podman': ('alone', ('containers',)),
+    'rust-local-broker': ('alone', ('containers',)),
+    'installer-quadlet': ('alone', ('containers',)),
+    'installer-storage-class': ('alone', ('containers',)),
+    'rfkill-boot-state': ('alone', ('containers',)),
+    'blackbox-flush': ('alone', ('containers',)),
+    'cargo-fixture-lockfiles': ('own-copy', ()),
+    # Cargo reports package-cache contention on stderr; the clean diagnostic
+    # asserts that both output streams are empty. A private target is insufficient.
+    'cargo-fixture-lockfile-diagnostics': ('alone', ()),
+    'catalog-test-parallel': ('own-copy', ()),
+    'catalog-test-capabilities': ('safe', ()),
+}
+
+
+def requirements(name, command):
+    if name.startswith('syntax-') and list(command[:2]) == ['bash', '-n']:
+        return 'safe', ()
+    kind, labels = ENTRIES[name]
+    if kind not in CLASSES or set(labels) - CAPABILITIES:
+        raise ValueError(f'{name}: invalid catalog requirements {kind}, {labels}')
+    if 'containers' in labels and kind != 'alone':
+        raise ValueError(f'{name}: container fixture must run alone')
+    return kind, labels

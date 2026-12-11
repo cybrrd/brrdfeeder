@@ -157,8 +157,9 @@ echo LoadState=loaded
     let s = Reader::open(&root.join("state/state.db"))?.snapshot()?;
     assert_eq!(s.history_window[0].lifecycle, Lifecycle::Stopped);
     assert_eq!(s.devices.len(), 1);
-    assert_eq!(s.devices[0].eligibility, Eligibility::Pending);
-    assert_eq!(s.devices[0].candidate_keys, ["RBM-0008"]);
+    assert_eq!(s.devices[0].eligibility, Eligibility::Unassigned);
+    assert!(s.devices[0].candidate_keys.is_empty());
+    assert!(s.model_evidence.is_empty());
     assert_eq!(s.receiver_status[0].satellites_used, Some(8));
     assert!(
         s.containers

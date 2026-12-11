@@ -20,6 +20,14 @@ fn attribute(path: &Path, name: &str, radix: u32) -> Result<u16> {
 }
 pub(super) fn usb_at(path: &Path) -> Result<Usb> {
     Ok(Usb {
+        driver: fs::read_link(path.join("driver"))
+            .ok()
+            .and_then(|p| p.file_name()?.to_str().map(str::to_owned)),
+        product_name: report::read_regular(&path.join("product"), 4096)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(|s| s.trim_end().to_string())
+            .filter(|s| !s.is_empty()),
         bus: attribute(path, "busnum", 10)?,
         number: attribute(path, "devnum", 10)?,
         vendor: attribute(path, "idVendor", 16)?,
@@ -45,15 +53,27 @@ fn decode(data: &[u8]) -> Result<Option<Change>> {
     };
     let get = |k| fields.get(k).copied().ok_or("incomplete USB notification");
     let mut ids = get("PRODUCT")?.split('/');
-    Ok(Some(Change {
+    let mut change = Change {
         add,
         usb: Usb {
+            driver: None,
+            product_name: None,
             bus: get("BUSNUM")?.parse()?,
             number: get("DEVNUM")?.parse()?,
             vendor: u16::from_str_radix(ids.next().ok_or("missing vendor")?, 16)?,
             product: u16::from_str_radix(ids.next().ok_or("missing product")?, 16)?,
         },
-    }))
+    };
+    // A remove event can outlive its sysfs entry. Only enrich an add whose
+    // current USB identity agrees with the kernel notification.
+    if add
+        && let Some(name) = fields.get("DEVPATH").and_then(|p| Path::new(p).file_name())
+        && let Ok(usb) = usb_at(&Path::new("/sys/bus/usb/devices").join(name))
+        && usb.descriptor() == change.usb.descriptor()
+    {
+        change.usb = usb;
+    }
+    Ok(Some(change))
 }
 impl InventorySource for LinuxUsb {
     fn subscribe(&mut self) -> Result<()> {

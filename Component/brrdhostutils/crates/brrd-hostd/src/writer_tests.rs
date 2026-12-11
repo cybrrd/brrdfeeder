@@ -632,3 +632,56 @@ fn concurrent_snapshot_readers_pin_complete_revisions() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn catalogue_digest_survives_while_v1_retains_a_witness() -> Result<()> {
+    let dir = TempDir::new()?;
+    let mut w = Writer::open(
+        &dir.path().join("s"),
+        "B",
+        "W",
+        stamp(0),
+        Limits {
+            bytes: HISTORY_BYTES,
+            age_s: 1,
+        },
+    )?;
+    let digest = "a".repeat(64);
+    let model = ModelEvidence {
+        evidence: w.head().evidence.clone(),
+        attachment: 1,
+        catalogue_digest: digest.clone(),
+        candidate_keys: vec![],
+        match_inputs: Default::default(),
+        eligibility: Eligibility::Unassigned,
+        profile_revision: None,
+        preference_rank: None,
+    };
+    let activate = Observation {
+        kind: EventKind::CatalogueActivated,
+        detail: image(&json!({"catalogue_digest": digest}))?,
+        changes: vec![Mutation::Put(Box::new(Row::Model(model)))],
+        ..diagnostic(1)?
+    };
+    w.publish(&[activate], stamp(1))?;
+    let active_rev = w.head().head_rev;
+    w.publish(&[diagnostic(2000)?], stamp(2000))?;
+    assert!(w.head().floor_rev >= active_rev);
+    assert_eq!(w.last_catalogue_digest(), Some(digest.as_str()));
+    let removal = Observation {
+        kind: EventKind::DeviceRemoved,
+        detail: image(&json!({"attachment":1,"slot":null}))?,
+        changes: vec![Mutation::Delete {
+            table: "model_evidence",
+            key: vec![json!("B"), json!(1), json!(digest)],
+        }],
+        ..diagnostic(2001)?
+    };
+    w.publish(&[removal], stamp(2001))?;
+    assert_eq!(w.last_catalogue_digest(), Some(digest.as_str()));
+    let removed_rev = w.head().head_rev;
+    w.publish(&[diagnostic(4000)?], stamp(4000))?;
+    assert!(w.head().floor_rev >= removed_rev);
+    assert_eq!(w.last_catalogue_digest(), None);
+    Ok(())
+}

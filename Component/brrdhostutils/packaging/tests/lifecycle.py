@@ -59,28 +59,39 @@ protected = [
     put("/etc/containers/systemd/brrdfeeder-engine.container", "# stand-in engine pin\n"),
     put("/etc/containers/systemd/brrdhouse.container", "# stand-in console pin\n"),
     put("/etc/brrdfeeder/config", "fixture configuration\n"),
+    put("/var/lib/brrdfeeder-status/startup.json", "fixture startup report"),
+    put("/run/brrdfeeder-memory/state", "fixture memory"),
+    put("/home/a5-owner/notes", "fixture owner notes"),
     put("/etc/brrdfeeder/credentials", "fixture only\n", 0o600),
     put("/usr/local/libexec/brrdfeeder-release", "# fixture updater\n", 0o755),
     put("/var/lib/brrdfeeder/updater-receipt", "fixture receipt\n"),
 ]
 put("/run/systemd/system/a5-other.service", "[Service]\nExecStart=/bin/true\n")
 put("/run/systemd/system/brrd-hostd.service.d/fixture.conf",
-    "[Service]\nExecStartPost=/usr/bin/python3 /opt/a5-tests/probe.py\n")
+    "[Service]\nExecStartPost=/usr/bin/python3 /usr/lib/a5-tests/probe.py\n")
 master, slave = pty.openpty()
 tty.setraw(slave)
 Path("/dev/a5-receiver").symlink_to(os.ttyname(slave))
 transport = Path("/run/brrdfeeder-gps/device")
 transport.parent.mkdir()
+protected.append(put("/run/brrdfeeder-gps/state.json", "fixture transport state"))
+for path in protected:
+    if path.stat().st_mode & 0o004:
+        assert os.access(path, os.R_OK) and path.read_bytes()
 transport.symlink_to("/dev/a5-receiver")
 protected.extend([transport, Path("/dev/a5-receiver")])
-run("systemd-run", "--unit=a5-engine", "/usr/bin/python3", "/opt/a5-tests/engine.py")
+run("systemd-run", "--unit=a5-engine", "/usr/bin/python3", "/usr/lib/a5-tests/engine.py")
 run("systemd-run", "--unit=a5-legacy", "--on-active=10h", "/bin/true")
 engine_id = identity()
 assert engine_id
 pid = run("systemctl", "show", "a5-engine", "-p", "MainPID", "--value").stdout.strip()
-put("/run/a5-engine.pid", pid)
+put("/usr/lib/a5-tests/engine.pid", pid)
 os.close(os.open("/dev/a5-receiver", os.O_RDONLY | os.O_NONBLOCK))
-put("/opt/a5-writable", "root write witness\n", 0o666)
+put("/usr/lib/a5-tests/writable", "root write witness\n", 0o666)
+put("/tmp/a5-shared-marker", "host temp directory")
+for path in ("/etc/brrdfeeder/config", "/usr/local/libexec/brrdfeeder-release",
+             "/var/lib/brrdfeeder/updater-receipt"):
+    run("runuser", "-u", "nobody", "--", "test", "-r", path)
 Path("/run/podman").mkdir(exist_ok=True)
 listener = socket.socket(socket.AF_UNIX)
 listener.bind("/run/podman/podman.sock")
@@ -162,7 +173,7 @@ def reader(label):
         return result
     # Warm relatime before comparing a user read.
     before = measure()
-    run("runuser", "-u", "nobody", "--", "python3", "/opt/a5-tests/reader.py")
+    run("runuser", "-u", "nobody", "--", "python3", "/usr/lib/a5-tests/reader.py")
     help_text = run("brrdctl", "--help").stdout
     has_unit = any(line.strip().startswith("unit ") for line in help_text.splitlines())
     user = ["runuser", "-u", "nobody", "--"]
@@ -179,7 +190,10 @@ def reader(label):
     save(evidence / (label + "-read.json"), [before, after])
     assert before == after
 
-if mode == "lifecycle":
+if mode == "observer":
+    from observer import observe
+    observe(run, put, install, service, store)
+elif mode == "lifecycle":
     install()
     active()
     checkpoint("01-install")

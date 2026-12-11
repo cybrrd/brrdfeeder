@@ -14,12 +14,20 @@ arg.add_argument("--package", type=Path)
 arg.add_argument("--output", type=Path, default=Path("/var/tmp"))
 arg.add_argument("--storage", type=Path, help="private root containing the preloaded storage and runroot")
 cases = ("lifecycle", "recovery", "enospc", "purge", "login", "system-login", "group")
-arg.add_argument("--case", choices=cases, action="append")
+arg.add_argument("--observer", type=Path, help="native reference executable for the observer case")
+arg.add_argument("--case", choices=(*cases, "observer"), action="append")
 args = arg.parse_args()
 work = Path(tempfile.mkdtemp(dir=args.output, prefix="hostutils-install-")).resolve()
 print(work, flush=True)
 inputs = work / "inputs"
 inputs.mkdir()
+if args.observer:
+    run_cases = args.case or (*cases, "observer")
+    subprocess.run(["install", "-m", "0755", args.observer, inputs / "reference-observer"], check=True)
+else:
+    run_cases = args.case or cases
+    if "observer" in run_cases:
+        arg.error("--case observer requires --observer")
 arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
 def run(*cmd, **opts):
     return subprocess.run(cmd, check=True, **opts)
@@ -50,7 +58,7 @@ if not args.storage:
     run(*podman, "load", "--input", archive)
 run(*podman, "image", "inspect", "--format", "{{.Digest}} {{.Id}}", image)
 errors = []
-for case in args.case or cases:
+for case in run_cases:
     name = "hostutils-" + uuid.uuid4().hex
     evidence = work / case
     evidence.mkdir()
@@ -60,10 +68,10 @@ for case in args.case or cases:
         "-e", "BRRD_PACKAGE_FIXTURE=1", "-e", "PYTHONDONTWRITEBYTECODE=1",
         *options, image, "/sbin/init")
     try:
-        run(*podman, "cp", str(here / "tests"), f"{name}:/opt/a5-tests")
-        run(*podman, "exec", name, "chmod", "-R", "a+rX", "/opt/a5-tests")
+        run(*podman, "cp", str(here / "tests"), f"{name}:/usr/lib/a5-tests")
+        run(*podman, "exec", name, "chmod", "-R", "a+rX", "/usr/lib/a5-tests")
         with (evidence / "commands.log").open("w") as log:
-            result = subprocess.run([*podman, "exec", name, "python3", "/opt/a5-tests/lifecycle.py", case],
+            result = subprocess.run([*podman, "exec", name, "python3", "/usr/lib/a5-tests/lifecycle.py", case],
                                     stdout=log, stderr=subprocess.STDOUT, timeout=600)
         if result.returncode:
             errors.append(case)

@@ -12,7 +12,8 @@ StateDirectoryMode=0755
 UMask=0022
 # The writer preserves the mode of an existing store, including its WAL sidecars.
 # Refuse to start if the manager could not establish the read-only mount namespace.
-ExecStartPre=/usr/bin/test ! -w /tmp
+ExecStartPre=/usr/bin/test ! -e /var/lib/dpkg/status
+ExecStartPre=/usr/bin/test ! -w /dev/shm
 ExecStartPre=/bin/sh -ec ': >> "$STATE_DIRECTORY/state.db"'
 ExecStart=/usr/libexec/brrd-hostd /var/lib/brrd-hostd/state.db
 Restart=on-failure
@@ -22,7 +23,18 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 ProtectSystem=strict
 ReadOnlyPaths=/dev/shm -/dev/mqueue
-ProtectHome=yes
+# Hide host configuration and persistent data by default. Bind live source
+# directories so an atomic replacement of status.json remains observable.
+TemporaryFileSystem=/etc:ro /var:ro /run:ro /run/systemd/system:ro
+BindReadOnlyPaths=/etc/passwd /etc/machine-id -/etc/ld.so.cache -/etc/udev/rules.d
+BindReadOnlyPaths=-/var/lib/brrdfeeder-status -/run/brrdfeeder-gps -/run/udev/rules.d
+BindReadOnlyPaths=-/run/dbus/system_bus_socket -/run/systemd/units -/run/systemd/timesync
+BindReadOnlyPaths=-/run/user
+BindPaths=/var/lib/brrd-hostd
+InaccessiblePaths=-/var/lib/brrdfeeder-status/startup.json -/run/brrdfeeder-gps/state.json
+InaccessiblePaths=-/usr/local -/opt -/home -/root -/srv -/mnt -/media
+ProtectProc=ptraceable
+RemoveIPC=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
@@ -34,7 +46,7 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
-PrivateTmp=no
+PrivateTmp=disconnected
 # Keep host device names and metadata visible while refusing real device I/O.
 DevicePolicy=closed
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
@@ -42,7 +54,6 @@ IPAddressDeny=any
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @mount @raw-io @reboot @swap @debug @module
-InaccessiblePaths=-/run/podman -/run/docker.sock -/run/containerd
 
 [Install]
 WantedBy=multi-user.target

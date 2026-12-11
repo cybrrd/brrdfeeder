@@ -64,7 +64,7 @@ jobs:
           # Ephemeral Ubuntu 24.04 runner only: these tests require unprivileged Linux user namespaces.
           # Revisit before Ubuntu 26.04: its default /usr/bin/bwrap profile applies regardless of this setting.
           key=kernel.apparmor_restrict_unprivileged_userns
-          key_file=${HOSTUTILS_APPARMOR_SYSCTL:-/proc/sys/$key}
+          key_file=${HOSTUTILS_APPARMOR_SYSCTL:-/proc/sys/${key//./\/}}
           if [[ ! -e $key_file ]]; then
             printf '%s is absent; changing nothing\n' "$key"
           else
@@ -93,9 +93,10 @@ jobs:
           probe_dir=$(mktemp -d)
           log=
           trap 'rm -f ${log:-} "$probe_dir/work/result"; rmdir "$probe_dir/work/mnt" "$probe_dir/work" "$probe_dir" 2>/dev/null || true' EXIT
-          # Cover all test namespaces, loopback, a writable bind and a tmpfs mount;
+          # Request user, PID, network, IPC, UTS and optional cgroup namespaces;
+          # cover loopback, a writable bind and a tmpfs mount;
           # catalogue verification and PTY behavior are covered only by the tests themselves.
-          if ! output=$(bwrap --unshare-user --unshare-pid --unshare-net --unshare-ipc --unshare-uts \
+          if ! output=$(bwrap --unshare-user --unshare-pid --unshare-net --unshare-ipc --unshare-uts --unshare-cgroup-try \
               --cap-add CAP_SYS_ADMIN --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
               --symlink usr/bin /bin --symlink usr/sbin /sbin --bind "$probe_dir" /probe \
               -- /usr/bin/sh -c 'set -eu

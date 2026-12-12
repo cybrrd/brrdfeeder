@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Macawi LLC
+# Signing and verification use the exact file bytes.
+catalogue-src/*.json -text
+catalogue/*.json -text
+catalogue/*.json.sig binary
+catalogue-trust/ed25519.pub -text

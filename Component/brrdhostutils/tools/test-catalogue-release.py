@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Macawi LLC
-"""Build the real workspace in a disposable source copy with absent and test trust."""
+"""Build the real workspace in a disposable source copy with absent, unapproved and approved keys."""
 from contextlib import ExitStack
 from pathlib import Path
 import os
@@ -35,6 +35,8 @@ def main():
             cleanup.callback(dest.unlink)
         trust = work / "catalogue-trust"
         mkdir(trust)
+        path = trust / "ed25519.pub"
+        build = ["cargo", "build", "--release", "--offline", "--locked", "-p", "brrd-hostd"]
         for case, reason in [("absent", "release catalogue public key is absent"),
                              ("runtime-generated test key", "catalogue key is not approved for release")]:
             if case != "absent":
@@ -42,14 +44,16 @@ def main():
                 public = subprocess.check_output(["openssl", "pkey", "-pubout", "-outform", "DER"], input=private)
                 del private
                 assert public[:-32] == bytes.fromhex("302a300506032b6570032100")
-                path = trust / "ed25519.pub"
                 path.write_text(public[-32:].hex())
                 cleanup.callback(path.unlink)
-            result = subprocess.run(["cargo", "build", "--release", "--offline", "--locked", "-p", "brrd-hostd"],
-                                    cwd=work, capture_output=True, text=True)
+            result = subprocess.run(build, cwd=work, capture_output=True, text=True)
             if result.returncode == 0 or reason not in result.stderr:
                 raise SystemExit(f"{case}: unexpected build result\n{result.stderr}")
             print(f"{case}: cargo build --release exited {result.returncode}: {reason}")
+
+        shutil.copyfile(ROOT / "catalogue-trust/ed25519.pub", path)
+        subprocess.run(build, cwd=work, check=True)
+        print("committed public key: cargo build --release succeeded")
 
 
 if __name__ == "__main__":

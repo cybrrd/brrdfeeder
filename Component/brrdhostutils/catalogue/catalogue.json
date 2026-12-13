@@ -1,0 +1,13 @@
+{
+  "format": "brrd.catalogue.v1",
+  "models": [
+    {
+      "key": "RBM-0003",
+      "sha256": "45cdf7521b5a37ba8624b80172b7a706c4122974783ed75690d81f134a779568"
+    },
+    {
+      "key": "RBM-0008",
+      "sha256": "f5a6f8077dd2374d3b65db8863a00652be203886387023af5a0aea4015c8251a"
+    }
+  ]
+}

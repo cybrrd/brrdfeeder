@@ -8,7 +8,7 @@ The two reviewed JSON sources are in `catalogue-src/`. From the component direct
 python3 tools/sign-catalogue.py "$CATALOGUE_KEY_FILE" catalogue-src "$NEW_OUTPUT_DIRECTORY"
 ```
 
-The command signs the exact file bytes (including any final newline) and never generates a private key. Supply the signed output to the package build as `catalogue/`. The installed directory is `/usr/share/brrdhostutils/catalogue`. It contains exactly `catalogue.json`, `RBM-0003.json`, `RBM-0008.json` and a companion `.sig` for each. Each signature is a raw 64-byte Ed25519 signature over its corresponding JSON file. No signature is checked into the source tree.
+The command signs the exact file bytes (including any final newline) and never generates a private key. The package build takes the signed files tracked in `catalogue/`. The installed directory is `/usr/share/brrdhostutils/catalogue`. It contains exactly `catalogue.json`, `RBM-0003.json`, `RBM-0008.json` and a companion `.sig` for each. Each signature is a raw 64-byte Ed25519 signature over its corresponding JSON file.
 
 The index has format `brrd.catalogue.v1` and a `models` array. Each member contains its RBM `key` and the lowercase hexadecimal SHA-256 of the entire model file. The key determines the filename. The catalogue digest for the store and activation event is the lowercase hexadecimal SHA-256 of the exact signed **index** bytes. Reformatting JSON changes the digest or invalidates its detached signature. Changing only a signature does not change the digest.
 

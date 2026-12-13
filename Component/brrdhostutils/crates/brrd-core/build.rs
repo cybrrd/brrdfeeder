@@ -3,9 +3,10 @@
 use sha2::{Digest, Sha256};
 use std::{env, fs, io::ErrorKind, path::PathBuf, process::ExitCode};
 
-// No key has been approved. Approval is independent of the bytes presented
-// by a builder. An arbitrary generated key cannot label itself as a release key.
-const APPROVED_SHA256: Option<&str> = None;
+// SHA-256 of the approved release key's 32 raw bytes, independent of the
+// hexadecimal public key file supplied at build time.
+const APPROVED_SHA256: Option<&str> =
+    Some("324a57f06ea930dea71c4a8db94b7d8409f867c222fff7a6e3e6189dd5b3fa65");
 
 fn prepare() -> Result<(), String> {
     let trust = PathBuf::from("../../catalogue-trust");

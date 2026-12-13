@@ -1,0 +1,14 @@
+{
+  "key": "RBM-0008",
+  "product": "Adafruit Ultimate GPS Breakout - 66 channel w/10 Hz updates - PA1616S",
+  "hardware": "MediaTek MTK3339",
+  "slot": "gps",
+  "status": "current",
+  "positive_usb": {"vendor_id": "10c4", "product_id": "ea60"},
+  "negative_usb": {"vendor_id": "1546", "product_id": "01a7"},
+  "strength": "candidate",
+  "profile_revision": "1",
+  "profile": "MediaTek MTK3339 module. The observed board connects directly to a Raspberry Pi 4 USB port through its USB-C connector. Header pins are unfitted and PPS is unused.",
+  "notes": "The observed Silicon Labs CP2102N USB to UART Bridge Controller uses a shared identity. The stock descriptor and a working GPS fix do not identify this board.",
+  "instructions": "Treat a bridge-only observation as unconfirmed. Preserve any working mapping and leave the receiver stream with the engine. Board-specific evidence attributable to this attachment is still unqualified."
+}

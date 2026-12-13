@@ -12,7 +12,11 @@ drone Remote ID sensor from cyBRRD.
 
 Today, brrdtools shows read-only CPU, memory, swap and disk information.
 Use Status > System Info in `brrd-config` or `brrdctl status --system`.
-Diagnostics and changes to hardware or settings are planned.
+For the latest committed unit observations, use Status > Unit State or
+`brrdctl unit`. Both open the same local SQLite store read-only. Set
+`BRRD_STATE_DB` to the path passed to brrd-hostd when it differs from
+`/var/lib/brrd-hostd/state.db`. In Unit State, scroll with Up/Down and press
+`r` to take a fresh snapshot. The report shows the reader time and revision.
 
 The utilities provide two front ends over one shared library:
 
@@ -89,6 +93,10 @@ cargo run -p brrdctl -- status --system
 
 The installed command is `brrdctl status --system`. It waits briefly for a CPU
 sample and prints plain text suitable for a file or pipe.
+
+`brrdctl unit` exits 0 for a report, including an absent store, and 3 when
+the store is refused or unreadable. Refusals go to standard error. Command-line
+usage errors exit 2 and output errors exit 1.
 
 Run the checks (the terminal integration tests also require Python 3):
 

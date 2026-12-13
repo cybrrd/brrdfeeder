@@ -142,6 +142,48 @@ impl Fixture {
     }
 }
 #[test]
+fn committed_catalogue() {
+    let component = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let signed = component.join("catalogue");
+    let catalogue = VerifiedCatalogue::load(&signed).unwrap();
+    assert_eq!(
+        catalogue.digest(),
+        "c8453699eba981dfe403287df0a1511537d7ffcd80cac87dfd322d589c63c9f1"
+    );
+    assert_eq!(catalogue.models().len(), 2);
+    for name in ["RBM-0003.json", "RBM-0008.json"] {
+        assert_eq!(
+            fs::read(signed.join(name)).unwrap(),
+            fs::read(component.join("catalogue-src").join(name)).unwrap(),
+            "{name} differs from its reviewed source"
+        );
+    }
+
+    let copy = Scratch::new();
+    for entry in fs::read_dir(signed).unwrap().map(Result::unwrap) {
+        fs::copy(entry.path(), copy.path().join(entry.file_name())).unwrap();
+    }
+    VerifiedCatalogue::load(copy.path()).unwrap();
+    for name in [INDEX, "RBM-0003.json", "RBM-0008.json"] {
+        for suffix in ["", ".sig"] {
+            let path = copy.path().join(format!("{name}{suffix}"));
+            let mut bytes = fs::read(&path).unwrap();
+            bytes[0] ^= 1;
+            fs::write(&path, &bytes).unwrap();
+            let reason = if name != INDEX && suffix.is_empty() {
+                format!("digest mismatch for {name}")
+            } else {
+                format!("invalid signature for {name}")
+            };
+            assert_eq!(VerifiedCatalogue::load(copy.path()).unwrap_err(), reason);
+            bytes[0] ^= 1;
+            fs::write(&path, bytes).unwrap();
+            VerifiedCatalogue::load(copy.path()).unwrap();
+        }
+    }
+}
+
+#[test]
 fn complete_catalogue() {
     let f = Fixture::new();
     let c = f.load().unwrap();

@@ -11,6 +11,7 @@ pub type Source = Rc<RefCell<Box<dyn SnapshotSource>>>;
 pub enum Intent {
     MoveUp,
     MoveDown,
+    Refresh,
     Open,
     Back,
     JumpTo(usize),
@@ -23,7 +24,7 @@ pub struct Binding {
     pub hint: &'static str,
 }
 impl Binding {
-    fn new(codes: &[KeyCode], intent: Intent, hint: &'static str) -> Self {
+    pub(crate) fn new(codes: &[KeyCode], intent: Intent, hint: &'static str) -> Self {
         Self {
             keys: codes
                 .iter()
@@ -47,10 +48,16 @@ pub static MENU: [Section; 5] = [
     Section {
         name: "Status",
         short: "status",
-        items: &[MenuItem {
-            label: "System Info",
-            open: pages::system_info,
-        }],
+        items: &[
+            MenuItem {
+                label: "System Info",
+                open: pages::system_info,
+            },
+            MenuItem {
+                label: "Unit State",
+                open: pages::unit_state,
+            },
+        ],
     },
     Section {
         name: "Configuration",

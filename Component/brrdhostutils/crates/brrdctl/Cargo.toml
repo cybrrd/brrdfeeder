@@ -11,6 +11,9 @@ brrd-core = { path = "../brrd-core" }
 clap = { version = "4", features = ["derive"] }
 
 [dev-dependencies]
+brrd-hostd = { path = "../brrd-hostd" }
+serde_json.workspace = true
+tempfile = "3"
 brrd-config = { path = "../brrd-config" }
 ratatui = "0.30"
 

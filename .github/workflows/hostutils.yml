@@ -118,6 +118,7 @@ jobs:
           tests=(
             'executable_write_boundary:direct'
             'held_snapshot_recovers_or_records_an_interrupted_restart:direct'
+            'observer_store_in_both_binaries:direct'
             'panic_probe:parent'
             'verified_catalogue_observer:direct'
           )
@@ -152,7 +153,7 @@ jobs:
             rm -f "$log"
             log=
           done
-          # The fourth ignored test is an intentional panic helper run by its passing parent.
+          # The intentional panic helper is run by its passing parent.
           log=$(mktemp)
           cargo test --package brrd-config --test terminal pty_panic_restores -- --exact | tee "$log"
           grep -F 'test result: ok. 1 passed; 0 failed;' "$log" >/dev/null || {

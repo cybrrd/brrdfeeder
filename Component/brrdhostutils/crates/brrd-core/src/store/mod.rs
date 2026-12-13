@@ -31,6 +31,7 @@ pub const REPORT_INTERVALS: u64 = 3;
 pub enum StoreError {
     Absent,
     MissingWalSidecars,
+    NotRegular,
     Incompatible(String),
     Io(std::io::Error),
     Sql(rusqlite::Error),
@@ -39,6 +40,7 @@ impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingWalSidecars => write!(f, "WAL sidecars unavailable"),
+            Self::NotRegular => write!(f, "the store path is not a regular file"),
             Self::Absent => write!(f, "Store absent"),
             Self::Incompatible(reason) => write!(f, "Incompatible schema: {reason}"),
             Self::Io(e) => e.fmt(f),
@@ -59,21 +61,37 @@ fn invalid(e: impl fmt::Display) -> StoreError {
 pub struct Reader(Connection);
 impl Reader {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
+        use rustix::fs::{Mode, OFlags, open};
         use std::io::Read;
-        let mut file = std::fs::File::open(path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
+        use std::os::fd::AsRawFd;
+
+        // O_PATH follows links and pins the inode without opening a device or
+        // waiting for a FIFO peer. Read the header from precisely that inode.
+        let pinned = open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).map_err(|e| {
+            if e == rustix::io::Errno::NOENT {
                 StoreError::Absent
             } else {
-                StoreError::Io(e)
+                StoreError::Io(e.into())
             }
         })?;
+        let pinned = std::fs::File::from(pinned);
+        let kind = pinned.metadata().map_err(StoreError::Io)?.file_type();
+        if kind.is_dir() {
+            return Err(StoreError::Io(std::io::ErrorKind::IsADirectory.into()));
+        }
+        if !kind.is_file() {
+            return Err(StoreError::NotRegular);
+        }
+        let fd_path = format!("/proc/self/fd/{}", pinned.as_raw_fd());
+        let mut file = std::fs::File::open(&fd_path).map_err(StoreError::Io)?;
         // SQLite permits even a read-only connection to create missing WAL
         // sidecars in a writable directory. A v1 writer persists both files.
         let mut header = [0u8; 20];
         match file.read_exact(&mut header) {
             Ok(()) if &header[..16] == b"SQLite format 3\0" && header[18..] == [2, 2] => {
+                let target = std::fs::read_link(&fd_path).map_err(StoreError::Io)?;
                 for suffix in ["-wal", "-shm"] {
-                    let mut sidecar = path.as_os_str().to_owned();
+                    let mut sidecar = target.as_os_str().to_owned();
                     sidecar.push(suffix);
                     if !Path::new(&sidecar).try_exists().map_err(StoreError::Io)? {
                         return Err(StoreError::MissingWalSidecars);
@@ -162,6 +180,7 @@ fn read_table<T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn reader_cannot_create_or_write() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;

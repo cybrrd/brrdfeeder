@@ -28,9 +28,9 @@ The utilities provide two front ends over one shared library:
 Both use the shared system-information reader. The TUI refreshes the report
 once a second; the CLI prints it once and exits.
 
-The Debian package will be `brrdhostutils.deb`, containing these utilities and
-supporting files. The containers are a separate download.
-The host service `brrd-hostd` is planned for that package.
+The Debian package includes both utilities, the `brrd-hostd` service and the
+catalogue directory. See the [offline package build and install layout](packaging/README.md).
+The containers are a separate download.
 
 ## Design principles
 

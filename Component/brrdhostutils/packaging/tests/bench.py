@@ -51,7 +51,7 @@ def publish(trust=True, age=6):
     temp.replace(report)
     for _ in range(50):
         if rows("select report_utc_ms from receiver_status") == [(written,)]:
-            return
+            return gps["last_reading_ms"]
         time.sleep(0.1)
     raise AssertionError("fixture report was not imported")
 
@@ -101,11 +101,16 @@ require(probe.returncode == 0 and probe.stdout == "b true\n", "no positive syste
 print("independent system bus", probe.stdout.strip())
 failures = []
 time.sleep(2)
-publish()
+sample = publish()
 require(rows("select eligibility from devices") == [("pending",)], "shared bridge absent")
 require(rows("select runtime from containers where name='engine'") == [("running",)], "engine unavailable")
 require(not marker.exists(), "sync marker appeared")
+earliest = int(time.time() * 1000)
 views = displays()
+latest = int(time.time() * 1000)
+check("R1 numeric age", (bool(m := re.search(rf"Sample UTC ms: {sample} \| sample age (\d+) s", v))
+                         and (earliest - sample - 1) // 1000 <= int(m[1]) <= (latest - sample + 1) // 1000
+                         for v in views))
 check("R1 fresh", ("Satellites used: Current 13" in v and "HDOP: Current 0.82" in v for v in views))
 check("R2 partial", (all(x in v for x in ("legacy GPS link observed", "runtime mapping access denied",
                                            "Mapping: Unknown", "port owner: Unknown",

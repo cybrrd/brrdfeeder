@@ -54,8 +54,9 @@ class UnitStore(PtyCase):
         cli = subprocess.run([brrdctl, 'unit'], env={**os.environ, **env},
                              check=True, capture_output=True, text=True, timeout=5)
         lines = cli.stdout.splitlines()
-        read_ms = self.check_read(lines, start, boot_ms())
-        self.assertIn(f'  Sample UTC ms: 1000500 | sample age {(read_ms - 500) // 1000} s', lines)
+        self.check_read(lines, start, boot_ms())
+        # This stopped fixture has no live UTC witness with a deadline.
+        self.assertIn('  Sample UTC ms: 1000500 | sample age unknown', lines)
 
         master, _, _, process = self.launch([self.config], env)
         screen = Screen()

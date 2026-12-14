@@ -60,6 +60,8 @@ impl MappingSource for Link {
             alias: true,
             runtime: true,
             rules: vec!["99-fixture.rules".into()],
+            notes: Vec::new(),
+            incomplete: false,
             same_host_node: self.held,
             holder: engine
                 .filter(|u| self.held && u.runtime == Runtime::Running)
@@ -248,6 +250,20 @@ fn legacy_mapping() -> Result<()> {
     import(&mut w, &mut src, Method::Event, || stamp(10100))?;
     let before = snapshot(&dir)?;
     assert!(before.slots[0].engine_gen.is_some() && before.slots[0].state == SlotState::Active);
+    let held = before
+        .devices
+        .iter()
+        .find(|d| Some(d.attachment) == before.slots[0].attachment)
+        .unwrap();
+    assert_eq!(held.owner, Owner::Engine);
+    assert_eq!(held.evidence.revision, before.slots[0].evidence.revision);
+    inv.observe(&mut w, &mut bus, true, || stamp(10150))?;
+    assert!(
+        snapshot(&dir)?
+            .devices
+            .iter()
+            .any(|d| d.owner == Owner::Engine)
+    );
     src.engine = Runtime::Stopped;
     let engine = units(&mut w, &mut src, [Method::Event; 2], || stamp(10200))?;
     mapping::project(
@@ -266,6 +282,13 @@ fn legacy_mapping() -> Result<()> {
     };
     assert!(after.slots[0].engine_gen.is_none());
     assert_eq!(after.devices.len(), 2);
+    let released = after
+        .devices
+        .iter()
+        .find(|d| d.attachment == held.attachment)
+        .unwrap();
+    assert_eq!(released.owner, Owner::Unknown);
+    assert_eq!(released.evidence.revision, after.slots[0].evidence.revision);
     assert_eq!(
         after.row_freshness(Some(&after.devices[0].evidence), clock),
         Freshness::Current

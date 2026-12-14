@@ -180,7 +180,8 @@ impl Snapshot {
         if !r.evidence.utc_trusted.0
             || exited
             || !eligible(r.report_utc_ms)
-            || (sample && !eligible(r.sample_utc_ms))
+            || (sample
+                && (!eligible(r.sample_utc_ms) || r.evidence.reason.contains(SAMPLE_CLOCK_GAP)))
         {
             return Freshness::Stale;
         }
@@ -196,6 +197,9 @@ impl ReceiverStatus {
             .flatten()
     }
     pub fn sample_age_ms(&self, clock: Clock<'_>) -> Option<u64> {
+        if self.evidence.reason.contains(SAMPLE_CLOCK_GAP) {
+            return None;
+        }
         self.evidence
             .utc_trusted
             .0

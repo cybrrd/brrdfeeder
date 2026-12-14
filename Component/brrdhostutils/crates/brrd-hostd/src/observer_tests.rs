@@ -244,3 +244,33 @@ fn reconciled_status_changes() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn rollback_does_not_renew_an_expired_sample() -> Result<()> {
+    let (dir, mut w, mut src) = fixture()?;
+    import(&mut w, &mut src, Method::Event, || stamp(10_000))?;
+    for (ms, wall, written) in [
+        (30_000, 11_000, "1970-01-01T00:00:10Z"),
+        (31_000, 12_000, "1970-01-01T00:00:12Z"),
+    ] {
+        src.report = serde_json::to_vec(&payload(written))?;
+        import(&mut w, &mut src, Method::Reconcile, || Stamp {
+            ms,
+            utc_ms: Some(wall),
+        })?;
+        let s = snapshot(&dir)?;
+        let clock = Clock {
+            boot: "B",
+            ms,
+            trusted_utc_ms: Some(wall),
+        };
+        let row = &s.receiver_status[0];
+        assert_eq!(row.sample_utc_ms, Some(10_000));
+        assert_eq!(row.sample_age_ms(clock), None);
+        assert_eq!(
+            s.receiver_freshness(Some(row), true, true, clock),
+            Freshness::Stale
+        );
+    }
+    Ok(())
+}

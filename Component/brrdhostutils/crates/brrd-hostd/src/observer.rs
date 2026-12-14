@@ -57,7 +57,7 @@ fn coverage(
     method: Method,
     now: Stamp,
 ) -> Result<Observation> {
-    let evidence = w.head().evidence.clone();
+    let evidence = w.observation_evidence();
     let mut row = stored::<Coverage>(w, "coverage")?
         .into_iter()
         .find(|r| r.covered_source == source)
@@ -136,7 +136,7 @@ pub(crate) fn import(
 ) -> Result<()> {
     let bytes = src.report();
     let now = clock();
-    let reading = bytes.and_then(|b| report::parse(&b, w.head().evidence.clone(), now));
+    let reading = bytes.and_then(|b| report::parse(&b, w.observation_evidence(), now));
     let mut events = vec![coverage(w, Source::Engine, reading.is_ok(), method, now)?];
     if let Ok((mut r, stale_position)) = reading {
         let old = stored::<ReceiverStatus>(w, "receiver_status")?
@@ -154,6 +154,26 @@ pub(crate) fn import(
             "Engine report; receiver unconfirmed"
         }
         .to_string();
+        // A backwards correction can put an expired fix inside the age window.
+        // Carry uncertainty with that sample, even if the report itself advances.
+        if let Some(prior) = old.as_ref()
+            && prior.evidence.boot_id == w.head().evidence.boot_id
+            && prior.sample_utc_ms.is_some()
+            && prior.sample_utc_ms == r.sample_utc_ms
+            && (prior.evidence.reason.contains(SAMPLE_CLOCK_GAP)
+                || (prior.evidence.utc_trusted.0
+                    && prior.evidence.observed_utc_ms.zip(now.utc_ms).is_none_or(
+                        |(then, wall)| {
+                            let elapsed = now.ms.saturating_sub(prior.evidence.observed_ms);
+                            (i128::from(wall) - i128::from(then) - i128::from(elapsed))
+                                .unsigned_abs()
+                                > u128::from(UTC_STEP_MS)
+                        },
+                    )))
+        {
+            reason.push_str("; ");
+            reason.push_str(SAMPLE_CLOCK_GAP);
+        }
         if stale_position {
             reason.push_str("; engine reports stale position");
         }
@@ -226,7 +246,7 @@ pub(crate) fn units(
         let unit = src.unit(name).ok();
         let now = clock();
         observed |= unit.is_some();
-        let mut evidence = w.head().evidence.clone();
+        let mut evidence = w.observation_evidence();
         evidence.valid_until_ms = None;
         let row = Container {
             evidence,

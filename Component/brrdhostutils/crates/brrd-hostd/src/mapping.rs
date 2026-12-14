@@ -14,6 +14,8 @@ pub(super) struct Mapping {
     pub alias: bool,
     pub runtime: bool,
     pub rules: Vec<String>,
+    pub notes: Vec<String>,
+    pub incomplete: bool,
     pub holder: Option<String>,
     pub same_host_node: bool,
 }
@@ -23,7 +25,8 @@ pub(super) trait MappingSource {
 pub(super) struct Legacy;
 fn character(path: &Path) -> Result<Option<u64>> {
     match fs::metadata(path) {
-        Ok(m) => Ok(m.file_type().is_char_device().then(|| m.rdev())),
+        Ok(m) if m.file_type().is_char_device() => Ok(Some(m.rdev())),
+        Ok(_) => Err("unexpected mapping node type".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -94,96 +97,191 @@ fn port_witness(unit: &Unit, dev: u64, host: Option<&fs::Metadata>) -> PortWitne
     }
     PortWitness::Unknown
 }
-impl MappingSource for Legacy {
-    fn mapping(&mut self, engine: Option<&Unit>) -> Result<Mapping> {
-        let alias = character(Path::new("/dev/cybrrd_gps"))?;
-        let runtime = character(Path::new("/run/brrdfeeder-gps/device"))?;
-        // The runtime helper can install a /dev/null placeholder.
-        let runtime = runtime.filter(|&d| d != rustix::fs::makedev(1, 3));
-        let Some(dev) = runtime.or(alias) else {
-            return Ok(Mapping::default());
+fn matching_rules(usb: &Usb) -> (Vec<String>, bool) {
+    let mut rules = Vec::new();
+    let mut incomplete = false;
+    let vendor = format!("ATTRS{{idVendor}}==\"{:04x}\"", usb.vendor);
+    let product = format!("ATTRS{{idProduct}}==\"{:04x}\"", usb.product);
+    for folder in [
+        "/etc/udev/rules.d",
+        "/run/udev/rules.d",
+        "/usr/lib/udev/rules.d",
+    ] {
+        let files = match fs::read_dir(folder) {
+            Ok(files) => files,
+            Err(e) => {
+                incomplete |= e.kind() != std::io::ErrorKind::NotFound;
+                continue;
+            }
         };
-        let sys = fs::canonicalize(format!(
-            "/sys/dev/char/{}:{}",
-            rustix::fs::major(dev),
-            rustix::fs::minor(dev)
-        ))?;
-        let usb = sys
-            .ancestors()
-            .find(|p| p.join("idVendor").is_file())
-            .map(super::linux_usb::usb_at)
-            .transpose()?;
-        let mut rules = Vec::new();
-        if let Some(usb) = &usb
-            && alias == Some(dev)
-        {
-            let vendor = format!("ATTRS{{idVendor}}==\"{:04x}\"", usb.vendor);
-            let product = format!("ATTRS{{idProduct}}==\"{:04x}\"", usb.product);
-            for folder in [
-                "/etc/udev/rules.d",
-                "/run/udev/rules.d",
-                "/usr/lib/udev/rules.d",
-            ] {
-                let Ok(files) = fs::read_dir(folder) else {
-                    continue;
-                };
-                for file in files.flatten() {
-                    let path = file.path();
-                    if path.extension().is_none_or(|s| s != "rules") {
-                        continue;
-                    }
-                    let Ok(bytes) = report::read_regular(&path, 128 * 1024) else {
-                        continue;
-                    };
-                    if String::from_utf8_lossy(&bytes).lines().any(|line| {
-                        let clause = line
-                            .split('#')
-                            .next()
-                            .unwrap_or("")
-                            .replace([' ', '\t'], "");
-                        clause.contains(&vendor)
-                            && clause.contains(&product)
-                            && clause.contains("SYMLINK+=\"cybrrd_gps\"")
-                    }) {
-                        rules.push(
-                            file.file_name()
-                                .to_string_lossy()
-                                .chars()
-                                .filter(|c| c.is_ascii_alphanumeric() || ".-_".contains(*c))
-                                .take(128)
-                                .collect(),
-                        );
-                    }
-                }
+        for file in files {
+            let Ok(file) = file else {
+                incomplete = true;
+                continue;
+            };
+            let path = file.path();
+            if path.extension().is_none_or(|s| s != "rules") {
+                continue;
+            }
+            let Ok(bytes) = report::read_regular(&path, 128 * 1024) else {
+                incomplete = true;
+                continue;
+            };
+            if String::from_utf8_lossy(&bytes).lines().any(|line| {
+                let clause = line
+                    .split('#')
+                    .next()
+                    .unwrap_or("")
+                    .replace([' ', '\t'], "");
+                clause.contains(&vendor)
+                    && clause.contains(&product)
+                    && clause.contains("SYMLINK+=\"cybrrd_gps\"")
+            }) {
+                rules.push(
+                    file.file_name()
+                        .to_string_lossy()
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || ".-_".contains(*c))
+                        .take(128)
+                        .collect(),
+                );
             }
         }
-        rules.sort();
-        rules.dedup();
-        let host = sys
-            .file_name()
-            .and_then(|name| fs::metadata(Path::new("/dev").join(name)).ok());
-        let mut witness = PortWitness::Unknown;
-        let mut holder = None;
-        if let Some(unit) = engine
-            && runtime == Some(dev)
-        {
-            witness = port_witness(unit, dev, host.as_ref());
+    }
+    rules.sort();
+    rules.dedup();
+    (rules, incomplete)
+}
+
+struct Node {
+    usb: Option<Usb>,
+    host: Option<fs::Metadata>,
+}
+
+fn node(dev: u64) -> Result<Node> {
+    let sys = fs::canonicalize(format!(
+        "/sys/dev/char/{}:{}",
+        rustix::fs::major(dev),
+        rustix::fs::minor(dev)
+    ))?;
+    let host = sys
+        .file_name()
+        .and_then(|name| fs::metadata(Path::new("/dev").join(name)).ok());
+    let mut usb = None;
+    for parent in sys.ancestors() {
+        if parent.join("idVendor").try_exists()? {
+            usb = Some(super::linux_usb::usb_at(parent)?);
+            break;
+        }
+    }
+    Ok(Node { usb, host })
+}
+
+impl Mapping {
+    fn observe<T>(&mut self, name: &str, result: Result<T>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(e) => {
+                self.incomplete = true;
+                let cause = if e
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+                {
+                    "access denied"
+                } else {
+                    "unavailable"
+                };
+                self.notes.push(format!("{name} {cause}"));
+                None
+            }
+        }
+    }
+
+    fn collect(alias: &Path, runtime: &Path, engine: Option<&Unit>) -> Self {
+        let mut m = Self::default();
+        let link = m.observe("GPS alias", character(alias));
+        let endpoint = m.observe("runtime mapping", character(runtime));
+        let alias_dev = link.flatten();
+        m.alias = alias_dev.is_some();
+        if !m.alias {
+            if fs::read_link(alias).is_ok() {
+                m.notes
+                    .push("legacy GPS link observed, target unresolved".into());
+                m.incomplete = true;
+            } else if link.is_some() {
+                m.notes.push("GPS alias absent".into());
+            }
+        }
+        let runtime_dev = endpoint
+            .flatten()
+            .filter(|&dev| dev != rustix::fs::makedev(1, 3));
+        m.runtime = runtime_dev.is_some();
+        if let Some(value) = endpoint {
+            m.notes.push(
+                match (value, runtime_dev) {
+                    (None, _) => "runtime mapping absent",
+                    (Some(_), None) => "runtime placeholder observed",
+                    _ => "runtime node observed",
+                }
+                .into(),
+            );
+        }
+        let alias_node = alias_dev.and_then(|dev| m.observe("alias sysfs", node(dev)));
+        if let Some(usb) = alias_node.as_ref().and_then(|n| n.usb.as_ref()) {
+            m.notes.push(format!("alias targets {}", usb.descriptor()));
+            let (rules, partial) = matching_rules(usb);
+            m.rules = rules;
+            if partial {
+                m.notes.push("rule provenance incomplete".into());
+            } else if m.rules.is_empty() {
+                m.notes.push("no matching rule observed".into());
+            }
+        } else {
+            m.notes.push("rule provenance unconfirmed".into());
+        }
+        // A readable link cannot establish a private runtime endpoint.
+        let Some(dev) = runtime_dev else {
+            return m;
+        };
+        let target = if alias_dev == Some(dev) {
+            alias_node
+        } else {
+            if alias_dev.is_some() {
+                m.notes.push("alias and runtime differ".into());
+            }
+            m.observe("runtime sysfs", node(dev))
+        };
+        let host = target.as_ref().and_then(|n| n.host.as_ref());
+        if host.is_none() {
+            m.notes.push("host node identity unavailable".into());
+        }
+        if let Some(unit) = engine {
+            let witness = port_witness(unit, dev, host);
             if witness != PortWitness::Unknown
                 && LinuxStatus
                     .unit(ContainerName::Engine)
                     .is_ok_and(|u| u.runtime == Runtime::Running && u.invocation == unit.invocation)
             {
-                holder = unit.invocation.clone();
+                m.holder = unit.invocation.clone();
+                m.same_host_node = witness == PortWitness::HostNode;
             }
         }
-        Ok(Mapping {
-            usb,
-            alias: alias == Some(dev),
-            runtime: runtime == Some(dev),
-            rules,
-            holder,
-            same_host_node: witness == PortWitness::HostNode,
-        })
+        m.usb = target.and_then(|n| n.usb);
+        if m.usb.is_none() {
+            m.incomplete = true;
+            m.notes.push("runtime attachment unconfirmed".into());
+        }
+        m
+    }
+}
+
+impl MappingSource for Legacy {
+    fn mapping(&mut self, engine: Option<&Unit>) -> Result<Mapping> {
+        Ok(Mapping::collect(
+            Path::new("/dev/cybrrd_gps"),
+            Path::new("/run/brrdfeeder-gps/device"),
+            engine,
+        ))
     }
 }
 /// Pair an independently witnessed engine holder with passive model evidence.
@@ -237,8 +335,8 @@ pub(super) fn project(
         .collect();
     let prior = stored::<SlotStatus>(w, "slots")?;
     let old = prior.iter().find(|s| s.slot == Slot::Gps);
-    let evidence = w.head().evidence.clone();
-    let unavailable = result.is_err();
+    let evidence = w.observation_evidence();
+    let unavailable = !matches!(&result, Ok(m) if !m.incomplete);
     let mapped = result.unwrap_or_default();
     let current = mapped.usb.as_ref().and_then(|u| {
         devices.iter().find(|d| {
@@ -259,8 +357,6 @@ pub(super) fn project(
         "Engine holds receiver port".into()
     } else if mapped.holder.is_some() {
         "Engine holds mapped port; receiver attachment unconfirmed".into()
-    } else if unavailable {
-        "Legacy mapping observation unavailable".into()
     } else {
         "Engine receiver unconfirmed".to_string()
     };
@@ -285,11 +381,29 @@ pub(super) fn project(
     if mapped.alias {
         reason.push_str("; legacy GPS link observed");
     }
+    if unavailable {
+        reason.push_str("; ");
+        reason.push_str(MAPPING_UNKNOWN);
+    }
+    for note in &mapped.notes {
+        reason.push_str("; ");
+        reason.push_str(note);
+    }
+    if mapped.holder.is_none() {
+        reason.push_str("; port holder unconfirmed");
+    }
     if !mapped.rules.is_empty() {
         reason.push_str("; matching rule files: ");
         reason.push_str(&mapped.rules.join(", "));
     }
     let refused_mapping = current.is_some_and(|d| d.eligibility == Eligibility::Refused);
+    let pending = |d: &Device| {
+        d.eligibility == Eligibility::Pending && d.candidate_keys.iter().any(|k| k == "RBM-0008")
+    };
+    let pending_bridge = current.map_or_else(
+        || !candidates.is_empty() && candidates.iter().all(|d| pending(d)),
+        pending,
+    );
     let state = if held {
         SlotState::Active
     } else if !unavailable
@@ -303,6 +417,9 @@ pub(super) fn project(
         SlotState::Unsupported
     } else if refused_mapping {
         reason.push_str("; mapped model is withdrawn for new use");
+        SlotState::Faulted
+    } else if pending_bridge {
+        reason.insert_str(0, &format!("{PENDING_BRIDGE}; "));
         SlotState::Faulted
     } else if attach.is_some() {
         SlotState::Ready
@@ -332,13 +449,31 @@ pub(super) fn project(
     if let Some(s) = old {
         gps.evidence = s.evidence.clone();
     }
-    let same = old == Some(&gps)
+    // Keep the slot and the independently witnessed attachment owner atomic.
+    let mut changes = Vec::new();
+    for mut device in devices {
+        let owner = if held && device.evidence.boot_id == *boot && Some(device.attachment) == attach
+        {
+            Owner::Engine
+        } else if device.owner == Owner::Engine {
+            Owner::Unknown
+        } else {
+            continue;
+        };
+        if device.owner != owner {
+            device.owner = owner;
+            changes.push(put(Row::Device(device)));
+        }
+    }
+    let same = changes.is_empty()
+        && old == Some(&gps)
         && old.is_some_and(|s| {
             s.evidence.writer_id == evidence.writer_id && s.evidence.reason == reason
         });
     if same && method == Method::Event {
         return Ok(());
     }
+    changes.push(put(Row::Slot(gps)));
     let event = if same {
         record(
             EventKind::Rollup,
@@ -347,7 +482,7 @@ pub(super) fn project(
             now,
             &reason,
             json!({"start_ms":now.ms,"end_ms":now.ms,"count":1}),
-            vec![put(Row::Slot(gps))],
+            changes,
         )?
     } else {
         record(
@@ -357,8 +492,51 @@ pub(super) fn project(
             now,
             &reason,
             json!({"slot":"gps","binding_gen":generation}),
-            vec![put(Row::Slot(gps))],
+            changes,
         )?
     };
     w.publish(&[event], now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_alias_does_not_erase_the_runtime_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("link");
+        std::os::unix::fs::symlink(&bad, &bad).unwrap();
+        let found = Mapping::collect(&bad, Path::new("/dev/zero"), None);
+        assert!(found.runtime && found.incomplete);
+        assert!(
+            found
+                .notes
+                .iter()
+                .any(|note| note == "GPS alias unavailable")
+        );
+        assert!(found.holder.is_none());
+    }
+
+    #[test]
+    fn placeholder_and_unreadable_mapping_are_distinct() {
+        let missing = tempfile::tempdir().unwrap();
+        let alias = Path::new("/dev/zero");
+        let placeholder = Mapping::collect(alias, Path::new("/dev/null"), None);
+        assert!(placeholder.alias && !placeholder.runtime);
+        assert!(
+            placeholder
+                .notes
+                .iter()
+                .any(|note| note == "runtime placeholder observed")
+        );
+        let unknown = Mapping::collect(alias, missing.path(), None);
+        assert!(unknown.alias && unknown.incomplete && !unknown.runtime);
+        assert!(
+            unknown
+                .notes
+                .iter()
+                .any(|note| note == "runtime mapping unavailable")
+        );
+    }
 }

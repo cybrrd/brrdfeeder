@@ -17,8 +17,14 @@ use serde_json::Value;
 use std::{fmt, path::Path};
 pub use validate::{model_key, validate_image};
 
+// Stable reason labels for the v1 slot projection and both readers.
+pub const PENDING_BRIDGE: &str = "qualification pending, shared USB bridge";
+pub const MAPPING_UNKNOWN: &str = "legacy mapping evidence incomplete";
+pub const SAMPLE_CLOCK_GAP: &str = "sample age unverified across clock discontinuity";
 pub const SCHEMA_VERSION: i64 = 1;
 pub const RECONCILE_MS: u64 = 45_000;
+/// Maximum discrepancy between wall time and elapsed boot time.
+pub const UTC_STEP_MS: u64 = 1_000;
 pub const LEASE_MS: u64 = 60_000;
 pub const HISTORY_BYTES: u64 = 4 * 1024 * 1024;
 pub const HISTORY_AGE_S: u64 = 30 * 24 * 3600;

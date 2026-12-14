@@ -903,3 +903,41 @@ fn observer_store_in_both_binaries() -> Result<()> {
     assert!(status.success(), "observer-to-utilities check failed");
     Ok(())
 }
+
+#[test]
+fn pending_bridge_and_unrelated_fault_in_both_tools() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.db");
+    let mut w = Writer::open(&path, "boot-A", "W", stamp(1), Limits::default())?;
+    w.running(stamp(2))?;
+    coverage(&mut w, Source::Host, 3, false)?;
+    inventory(&mut w, 4)?;
+    let view = Reader::open(&path)?.snapshot()?;
+    let mut slot = view
+        .slots
+        .into_iter()
+        .find(|s| s.slot == Slot::Gps)
+        .unwrap();
+    slot.attachment = Some(2);
+    slot.model_key = None;
+    slot.engine_gen = None;
+    slot.state = SlotState::Faulted;
+    for (time, reason) in [(5, PENDING_BRIDGE), (6, "Transport validation failed")] {
+        publish(
+            &mut w,
+            Source::Host,
+            EventKind::SlotChanged,
+            time,
+            reason,
+            serde_json::json!({"slot":"gps","binding_gen":slot.binding_gen}),
+            vec![Row::Slot(slot.clone())],
+        )?;
+        let text = compare(reason, &path, clock(time), &[reason])?;
+        assert_eq!(text.contains("Receiver present. Identification pending.\nPosition and time: Current Pending (covered)"),time==5);
+        assert_eq!(
+            text.contains("Position and time: Current Faulted (covered)"),
+            time == 6
+        );
+    }
+    Ok(())
+}

@@ -51,6 +51,7 @@ pub struct Writer {
     rows: BaseImages,
     history: History,
     pending_loss: Vec<Source>,
+    utc_deadline: Option<u64>,
 }
 pub fn new_token() -> Result<String> {
     Ok(std::fs::read_to_string("/proc/sys/kernel/random/uuid")?
@@ -229,8 +230,22 @@ impl Writer {
             rows: live,
             history,
             pending_loss: Vec::new(),
+            utc_deadline: None,
         })
     }
+    /// The UTC witness expires independently of the writer lease.
+    pub fn set_utc_deadline(&mut self, deadline: Option<u64>) {
+        self.utc_deadline = deadline;
+    }
+
+    /// Row deadlines belong to the source, not to the writer clock.
+    pub fn observation_evidence(&self) -> Evidence {
+        Evidence {
+            valid_until_ms: None,
+            ..self.head.evidence.clone()
+        }
+    }
+
     pub fn head(&self) -> &HistoryWindow {
         &self.head
     }
@@ -392,7 +407,7 @@ impl Writer {
         let mut row: Coverage = match old {
             Some(row) => serde_json::from_value(serde_json::to_value(row)?)?,
             None => Coverage {
-                evidence: self.head.evidence.clone(),
+                evidence: self.observation_evidence(),
                 covered_source: source,
                 epoch: if source == Source::Writer { 0 } else { 1 },
                 coverage_state: CoverageState::Starting,
@@ -578,6 +593,7 @@ impl Writer {
         head.evidence.observed_ms = now.ms;
         head.evidence.observed_utc_ms = now.utc_ms;
         head.evidence.utc_trusted = Flag(now.utc_ms.is_some());
+        head.evidence.valid_until_ms = now.utc_ms.and(self.utc_deadline);
         if let Some(s) = state {
             head.lifecycle = s;
             head.lease_until_ms = now.ms.saturating_add(LEASE_MS);

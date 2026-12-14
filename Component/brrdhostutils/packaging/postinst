@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 cyBRRD Corporation
+set -eu
+if [ "$1" = configure ]; then
+    SYSTEMD_LOG_LEVEL=warning systemd-sysusers --inline 'u brrd-hostd - "BRRD host observer" /nonexistent /usr/sbin/nologin'
+    systemctl daemon-reload
+    if [ -z "${2:-}" ]; then
+        systemctl --quiet enable --now brrd-hostd.service
+    elif [ "$2" != "$(dpkg-query -W -f='${Version}' brrdhostutils)" ]; then
+        systemctl try-restart brrd-hostd.service
+    fi
+fi

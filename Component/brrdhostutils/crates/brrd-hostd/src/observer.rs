@@ -128,6 +128,23 @@ fn reconciling_change(
     json!({"covered_source":source,"affected_table":table,"affected_key":[key],"since_ms":old.observed_ms,"confirmed_ms":now.ms})
 }
 
+const STALE_POSITION: &str = "engine reports stale position";
+
+// Compare only the facts imported by report::parse. The host can compute a
+// different expiry for the same input when its clock witness changes.
+fn same_report(old: &ReceiverStatus, new: &ReceiverStatus, stale_position: bool) -> bool {
+    old.report_utc_ms == new.report_utc_ms
+        && old.sample_utc_ms == new.sample_utc_ms
+        && old.interval_s == new.interval_s
+        && old.sensor_state == new.sensor_state
+        && old.fix_quality == new.fix_quality
+        && old.satellites_used == new.satellites_used
+        && old.hdop == new.hdop
+        && old.error_count == new.error_count
+        && old.clock_trusted == new.clock_trusted
+        && old.evidence.reason.contains(STALE_POSITION) == stale_position
+}
+
 pub(crate) fn import(
     w: &mut Writer,
     src: &mut impl StatusSources,
@@ -138,10 +155,18 @@ pub(crate) fn import(
     let now = clock();
     let reading = bytes.and_then(|b| report::parse(&b, w.observation_evidence(), now));
     let mut events = vec![coverage(w, Source::Engine, reading.is_ok(), method, now)?];
-    if let Ok((mut r, stale_position)) = reading {
+    if let Ok((r, stale_position)) = reading {
         let old = stored::<ReceiverStatus>(w, "receiver_status")?
             .into_iter()
             .find(|s| s.binding_gen == 0);
+        if let Some(prior) = &old
+            && prior.evidence.writer_id == w.head().evidence.writer_id
+            && prior.evidence.boot_id == w.head().evidence.boot_id
+            && same_report(prior, &r, stale_position)
+        {
+            // Confirm the source without restamping or replacing its evidence.
+            return w.publish(&events, now);
+        }
         let frozen = old.as_ref().is_some_and(|old| {
             old.evidence.boot_id == w.head().evidence.boot_id
                 && old.sample_utc_ms.is_some()
@@ -160,44 +185,24 @@ pub(crate) fn import(
             && prior.evidence.boot_id == w.head().evidence.boot_id
             && prior.sample_utc_ms.is_some()
             && prior.sample_utc_ms == r.sample_utc_ms
-            && (prior.evidence.reason.contains(SAMPLE_CLOCK_GAP)
-                || (prior.evidence.utc_trusted.0
-                    && prior.evidence.observed_utc_ms.zip(now.utc_ms).is_none_or(
-                        |(then, wall)| {
-                            let elapsed = now.ms.saturating_sub(prior.evidence.observed_ms);
-                            (i128::from(wall) - i128::from(then) - i128::from(elapsed))
-                                .unsigned_abs()
-                                > u128::from(UTC_STEP_MS)
-                        },
-                    )))
+            && prior
+                .sample_age_ms(Clock {
+                    boot: &w.head().evidence.boot_id,
+                    ms: now.ms,
+                    trusted_utc_ms: now.utc_ms,
+                })
+                .is_none()
         {
             reason.push_str("; ");
             reason.push_str(SAMPLE_CLOCK_GAP);
         }
         if stale_position {
-            reason.push_str("; engine reports stale position");
+            reason.push_str("; ");
+            reason.push_str(STALE_POSITION);
         }
         if r.satellites_used == Some(0) || r.hdop == Some(0.0) {
             reason.push_str("; reported zero has uncertain validity");
         }
-        // A repeated read retains the original import time and provenance.
-        if let Some(old) = old.as_ref()
-            && old.evidence.writer_id == w.head().evidence.writer_id
-        {
-            r.import_ms = old.import_ms;
-            let deadline = r.evidence.valid_until_ms;
-            r.evidence = old.evidence.clone();
-            r.evidence.valid_until_ms = deadline;
-            let same_position = old
-                .evidence
-                .reason
-                .contains("engine reports stale position")
-                == stale_position;
-            if *old == r && same_position {
-                return w.publish(&events, now);
-            }
-        }
-        r.import_ms = now.ms;
         let (kind, detail) = match old.as_ref() {
             Some(old)
                 if method == Method::Reconcile

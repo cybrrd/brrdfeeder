@@ -274,3 +274,112 @@ fn rollback_does_not_renew_an_expired_sample() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn unchanged_untrusted_report_then_missed_count() -> Result<()> {
+    // UTC offsets from boot time at import, two confirmations, correction and reread.
+    let steady = Some(0);
+    let mut failures = Vec::new();
+    for (case, engine_trust, offsets) in [
+        ("unknown", true, [None; 5]),
+        ("veto", false, [steady; 5]),
+        ("steady", true, [steady; 5]),
+        ("rounding", true, [steady, Some(1), steady, Some(1), steady]),
+        (
+            "loss and recovery",
+            true,
+            [steady, None, steady, steady, steady],
+        ),
+        (
+            "cold recovery",
+            true,
+            [None, steady, steady, steady, steady],
+        ),
+    ] {
+        let (dir, mut w, mut src) = fixture()?;
+        let mut p = payload("1970-01-01T00:00:10Z");
+        p["heartbeat"]["os_clock_trusted"] = json!(engine_trust);
+        p["heartbeat"]["gps"]["sat_count"] = json!(13);
+        src.report = serde_json::to_vec(&p)?;
+        let mut unchanged = 0;
+        let mut misses = [0; 4];
+        for (step, offset) in offsets.into_iter().enumerate() {
+            let ms = 10_000 + step as u64 * RECONCILE_MS;
+            let now = Stamp {
+                ms,
+                utc_ms: offset.map(|delta| ms as i64 + delta),
+            };
+            if step == 0 {
+                import(&mut w, &mut src, Method::Event, || now)?;
+                continue;
+            }
+            if step == 3 {
+                p["heartbeat"]["gps"]["sat_count"] = json!(12);
+                src.report = serde_json::to_vec(&p)?;
+            }
+            w.running(now)?;
+            let prior = snapshot(&dir)?;
+            import(&mut w, &mut src, Method::Reconcile, || now)?;
+            let s = snapshot(&dir)?;
+            let r = &s.receiver_status[0];
+            let clock = Clock {
+                boot: "B",
+                ms,
+                trusted_utc_ms: now.utc_ms,
+            };
+            let cov = s
+                .coverage
+                .iter()
+                .find(|c| c.covered_source == Source::Engine)
+                .unwrap();
+            assert_eq!(cov.last_positive_ms, Some(ms));
+            assert_eq!(cov.deadline_ms, Some(ms + LEASE_MS));
+            assert_eq!(
+                s.coverage_freshness(Source::Engine, clock),
+                Freshness::Current
+            );
+            assert_eq!(r.sample_utc_ms, Some(10_000));
+            assert_eq!(
+                s.receiver_freshness(Some(r), true, true, clock),
+                Freshness::Stale
+            );
+            let events: Vec<_> = s
+                .events
+                .iter()
+                .filter(|e| e.seq > prior.history_window[0].head_seq)
+                .collect();
+            assert_eq!(events[0].kind, EventKind::InventoryComplete);
+            assert_eq!(events[0].method, Method::Reconcile);
+            assert_eq!(events[0].source, Source::Engine);
+            misses[step - 1] = events
+                .iter()
+                .filter(|e| e.kind == EventKind::MissedEvent)
+                .count();
+            if step == 3 {
+                assert_eq!(events.len(), 2);
+                let correction = events[1];
+                assert_eq!(correction.kind, EventKind::MissedEvent);
+                assert_eq!(correction.revision, r.evidence.revision);
+                assert_eq!(correction.revision, cov.evidence.revision);
+                assert_eq!(r.import_ms, ms);
+                assert_eq!(r.satellites_used, Some(12));
+                assert_eq!(
+                    correction.payload.detail["affected_table"],
+                    "receiver_status"
+                );
+                let change = &correction.payload.changes[0];
+                assert_eq!(change.table, "receiver_status");
+                assert_eq!(change.before.as_ref().unwrap()["satellites_used"], 13);
+                assert_eq!(change.after.as_ref().unwrap()["satellites_used"], 12);
+            } else if events.len() == 1 && s.receiver_status == prior.receiver_status {
+                unchanged += 1;
+            }
+        }
+        eprintln!("{case}: unchanged {unchanged}/3, reconcile misses {misses:?}");
+        if unchanged != 3 || misses != [0, 0, 1, 0] {
+            failures.push(case);
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    Ok(())
+}

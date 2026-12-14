@@ -15,7 +15,7 @@ arg.add_argument("--output", type=Path, default=Path("/var/tmp"))
 arg.add_argument("--storage", type=Path, help="private root containing the preloaded storage and runroot")
 cases = ("lifecycle", "recovery", "enospc", "purge", "login", "system-login", "group")
 arg.add_argument("--observer", type=Path, help="native reference executable for the observer case")
-arg.add_argument("--case", choices=(*cases, "observer", "identities"), action="append")
+arg.add_argument("--case", choices=(*cases, "observer", "identities", "bench"), action="append")
 args = arg.parse_args()
 work = Path(tempfile.mkdtemp(dir=args.output, prefix="hostutils-install-")).resolve()
 print(work, flush=True)
@@ -63,6 +63,15 @@ for case in run_cases:
     evidence = work / case
     evidence.mkdir()
     options = ["--tmpfs", "/usr/share/doc/brrdhostutils:size=4k,mode=0755"] if case == "enospc" else []
+    if case == "bench":
+        usb = work / "devices/1-3"
+        (usb / "ttyUSB0").mkdir(parents=True)
+        for key, value in [("busnum", "1"), ("devnum", "3"), ("idVendor", "10c4"), ("idProduct", "ea60")]:
+            (usb / key).write_text(value)
+        chars = work / "char"
+        chars.mkdir()
+        (chars / "1:5").symlink_to("/sys/bus/usb/devices/1-3/ttyUSB0")
+        options += ["-v", f"{usb.parent}:/sys/bus/usb/devices:ro", "-v", f"{chars}:/sys/dev/char:ro"]
     run(*podman, "run", "-d", "--pull=never", "--network=none", "--systemd=always", "--cap-add=SYS_ADMIN",
         "--name", name, "-v", f"{inputs}:/inputs:ro", "-v", f"{evidence}:/evidence:rw",
         "-e", "BRRD_PACKAGE_FIXTURE=1", "-e", "PYTHONDONTWRITEBYTECODE=1",
@@ -71,7 +80,8 @@ for case in run_cases:
         run(*podman, "cp", str(here / "tests"), f"{name}:/usr/lib/a5-tests")
         run(*podman, "exec", name, "chmod", "-R", "a+rX", "/usr/lib/a5-tests")
         with (evidence / "commands.log").open("w") as log:
-            result = subprocess.run([*podman, "exec", name, "python3", "/usr/lib/a5-tests/lifecycle.py", case],
+            script = "bench" if case == "bench" else "lifecycle"
+            result = subprocess.run([*podman, "exec", name, "python3", f"/usr/lib/a5-tests/{script}.py", case],
                                     stdout=log, stderr=subprocess.STDOUT, timeout=600)
         if result.returncode:
             errors.append(case)

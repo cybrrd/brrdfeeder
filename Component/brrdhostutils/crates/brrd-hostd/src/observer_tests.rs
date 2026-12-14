@@ -383,3 +383,90 @@ fn unchanged_untrusted_report_then_missed_count() -> Result<()> {
     assert!(failures.is_empty(), "{failures:?}");
     Ok(())
 }
+
+#[test]
+fn each_imported_fact_can_trigger_a_correction() -> Result<()> {
+    let (dir, mut w, mut src) = fixture()?;
+    let mut p = payload("1970-01-01T00:00:10Z");
+    p["heartbeat"]["gps"]["fix_quality"] = json!(2);
+    src.report = serde_json::to_vec(&p)?;
+    import(&mut w, &mut src, Method::Event, || stamp(10_000))?;
+    let mut ms = 11_000;
+    for (pointer, value) in [
+        ("/written_at", json!("1970-01-01T00:00:11Z")),
+        ("/status_interval_secs", json!(10)),
+        ("/heartbeat/gps/error_count", json!(1)),
+        ("/heartbeat/gps/error_count", Value::Null),
+        ("/heartbeat/gps/last_reading_ms", Value::Null),
+        ("/heartbeat/gps/fix_quality", Value::Null),
+        ("/heartbeat/gps/sat_count", Value::Null),
+        ("/heartbeat/gps/hdop", Value::Null),
+        ("/heartbeat/gps/state", Value::Null),
+        ("/heartbeat/os_clock_trusted", Value::Null),
+        ("/heartbeat/os_clock_trusted", json!(false)),
+        ("/heartbeat/position_status/state", json!("current")),
+        ("/heartbeat/position_status/state", json!("stale")),
+    ] {
+        *p.pointer_mut(pointer).unwrap() = value;
+        src.report = serde_json::to_vec(&p)?;
+        import(&mut w, &mut src, Method::Reconcile, || stamp(ms))?;
+        let s = snapshot(&dir)?;
+        let last = s.events.last().unwrap();
+        assert_eq!(last.kind, EventKind::MissedEvent, "{pointer}");
+        assert_eq!(last.revision, s.receiver_status[0].evidence.revision);
+        assert_eq!(s.receiver_status[0].import_ms, ms);
+        // Formatting and unimported fields do not change the observed facts.
+        p["inventory"]["unused"] = json!(ms);
+        src.report = serde_json::to_vec_pretty(&p)?;
+        import(&mut w, &mut src, Method::Event, || stamp(ms + 1))?;
+        let next = snapshot(&dir)?;
+        assert_eq!(next.receiver_status, s.receiver_status, "{pointer}");
+        assert_eq!(next.history_window[0].head_seq, last.seq + 1);
+        assert_eq!(
+            next.events.last().unwrap().kind,
+            EventKind::InventoryComplete
+        );
+        ms += 2;
+    }
+    Ok(())
+}
+
+#[test]
+fn clock_changes_affect_freshness_without_an_import() -> Result<()> {
+    let (dir, mut w, mut src) = fixture()?;
+    let mut p = payload("1970-01-01T00:00:10Z");
+    p["heartbeat"]["gps"]["last_reading_ms"] = json!(9000);
+    src.report = serde_json::to_vec(&p)?;
+    import(&mut w, &mut src, Method::Event, || stamp(10_000))?;
+    let first = snapshot(&dir)?.receiver_status;
+    for (ms, wall, age) in [
+        (11_000, None, None),
+        (12_000, Some(17_000), None),
+        (13_000, Some(13_000), Some(4_000)),
+        (24_000, Some(24_000), Some(15_000)),
+        (24_001, Some(24_000), Some(15_001)),
+    ] {
+        import(&mut w, &mut src, Method::Reconcile, || Stamp {
+            ms,
+            utc_ms: wall,
+        })?;
+        let s = snapshot(&dir)?;
+        let clock = Clock {
+            boot: "B",
+            ms,
+            trusted_utc_ms: wall,
+        };
+        assert_eq!(s.receiver_status, first);
+        let r = &s.receiver_status[0];
+        assert_eq!(r.sample_age_ms(clock), age);
+        assert_eq!(
+            s.receiver_freshness(Some(r), true, true, clock) == Freshness::Current,
+            age.is_some_and(|a| a <= 15_000)
+        );
+        assert_eq!(
+            s.receiver_freshness(Some(r), true, false, clock) == Freshness::Current,
+            age.is_some()
+        );
+    }
+    Ok(())
+}

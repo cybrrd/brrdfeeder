@@ -51,7 +51,7 @@ def publish(trust=True, age=6):
     temp.replace(report)
     for _ in range(50):
         if rows("select report_utc_ms from receiver_status") == [(written,)]:
-            return gps["last_reading_ms"]
+            return written, gps["last_reading_ms"]
         time.sleep(0.1)
     raise AssertionError("fixture report was not imported")
 
@@ -101,28 +101,32 @@ require(probe.returncode == 0 and probe.stdout == "b true\n", "no positive syste
 print("independent system bus", probe.stdout.strip())
 failures = []
 time.sleep(2)
-sample = publish()
+written, sample = publish()
 require(rows("select eligibility from devices") == [("pending",)], "shared bridge absent")
 require(rows("select runtime from containers where name='engine'") == [("running",)], "engine unavailable")
 require(not marker.exists(), "sync marker appeared")
 earliest = int(time.time() * 1000)
 views = displays()
 latest = int(time.time() * 1000)
-check("R1 numeric age", (bool(m := re.search(rf"Sample UTC ms: {sample} \| sample age (\d+) s", v))
-                         and (earliest - sample - 1) // 1000 <= int(m[1]) <= (latest - sample + 1) // 1000
-                         for v in views))
+for source, timestamp, label in (("Report", written, "source"), ("Sample", sample, "sample")):
+    pattern = rf"{source} UTC ms: {timestamp} \| {label} age (\d+) s"
+    check(f"R1 {label} age", (bool(m := re.search(pattern, v))
+          and (earliest - timestamp - 1) // 1000 <= int(m[1]) <= (latest - timestamp + 1) // 1000
+          for v in views))
 check("R1 fresh", ("Satellites used: Current 13" in v and "HDOP: Current 0.82" in v for v in views))
 check("R2 partial", (all(x in v for x in ("legacy GPS link observed", "runtime mapping access denied",
                                            "Mapping: Unknown", "port owner: Unknown",
                                            "Engine use: unconfirmed")) for v in views))
 check("Pending", ("Receiver present. Identification pending." in v and
                   "Position and time: Current Pending" in v and "Current Faulted" not in v
+                  and "qualification pending, shared USB bridge" in v
                   for v in views))
 check("stored pending", [rows("select state,selection,engine_gen from slots where slot='gps'") ==
                          [("faulted", "none", None)]])
 publish(age=180)
 check("R1 old sample", ("Sensor state: Current Healthy" in v and
-                        "HDOP: Last known 0.82" in v for v in displays()))
+                        "Satellites used: Last known 13" in v and "HDOP: Last known 0.82" in v
+                        for v in displays()))
 publish(trust=False)
 check("R1 veto", ("Sensor state: Last known Healthy" in v for v in displays()))
 
@@ -147,4 +151,3 @@ check("R3 released", ("port owner: Unknown" in v and "Engine use: unconfirmed" i
 check("R3 atomic release", [rows(pair) == [("unknown", 1)]])
 if failures:
     raise SystemExit("failed: " + ", ".join(failures))
-

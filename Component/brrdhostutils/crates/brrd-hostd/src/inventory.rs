@@ -203,7 +203,10 @@ impl<'a> Inventory<'a> {
                     && let Some(usb) = key.and_then(|k| rows.get(k))
                 {
                     confirmed.insert(usb.descriptor());
-                    let (device, model) = usb.rows(self.catalogue, old.evidence, old.attachment);
+                    let (mut device, model) =
+                        usb.rows(self.catalogue, old.evidence, old.attachment);
+                    // Inventory confirms presence. Only the mapping pass changes the holder.
+                    device.owner = old.owner;
                     rollup.push(put(Row::Device(device)));
                     rollup.extend(model.map(|m| put(Row::Model(m))));
                 } else {
@@ -297,7 +300,7 @@ fn insert(
         .head_seq
         .checked_add(1)
         .ok_or("attachment exhausted")?;
-    let (row, model) = usb.rows(catalogue, w.head().evidence.clone(), attachment);
+    let (row, model) = usb.rows(catalogue, w.observation_evidence(), attachment);
     let mut changes = vec![put(Row::Device(row.clone()))];
     changes.extend(model.map(|m| put(Row::Model(m))));
     w.publish(&[event(w, &row, method, missed, true, now, changes)?], now)

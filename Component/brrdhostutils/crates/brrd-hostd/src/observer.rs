@@ -57,7 +57,7 @@ fn coverage(
     method: Method,
     now: Stamp,
 ) -> Result<Observation> {
-    let evidence = w.head().evidence.clone();
+    let evidence = w.observation_evidence();
     let mut row = stored::<Coverage>(w, "coverage")?
         .into_iter()
         .find(|r| r.covered_source == source)
@@ -128,6 +128,28 @@ fn reconciling_change(
     json!({"covered_source":source,"affected_table":table,"affected_key":[key],"since_ms":old.observed_ms,"confirmed_ms":now.ms})
 }
 
+const STALE_POSITION: &str = "engine reports stale position";
+
+// Compare only the facts imported by report::parse. The host can compute a
+// different expiry for the same input when its clock witness changes.
+fn same_report(old: &ReceiverStatus, new: &ReceiverStatus, stale_position: bool) -> bool {
+    old.binding_gen == new.binding_gen
+        && old.engine_invocation == new.engine_invocation
+        && old.report_utc_ms == new.report_utc_ms
+        && old.sample_utc_ms == new.sample_utc_ms
+        && old.interval_s == new.interval_s
+        && old.sensor_state == new.sensor_state
+        && old.fix_quality == new.fix_quality
+        && old.satellites_used == new.satellites_used
+        && old.hdop == new.hdop
+        && old.error_count == new.error_count
+        && old.rating == new.rating
+        && old.clock_trusted == new.clock_trusted
+        && old.cleared == new.cleared
+        && old.per_system == new.per_system
+        && old.evidence.reason.contains(STALE_POSITION) == stale_position
+}
+
 pub(crate) fn import(
     w: &mut Writer,
     src: &mut impl StatusSources,
@@ -136,12 +158,29 @@ pub(crate) fn import(
 ) -> Result<()> {
     let bytes = src.report();
     let now = clock();
-    let reading = bytes.and_then(|b| report::parse(&b, w.head().evidence.clone(), now));
+    let reading = bytes.and_then(|b| report::parse(&b, w.observation_evidence(), now));
+    publish_report(w, reading, method, now)
+}
+
+fn publish_report(
+    w: &mut Writer,
+    reading: Result<(ReceiverStatus, bool)>,
+    method: Method,
+    now: Stamp,
+) -> Result<()> {
     let mut events = vec![coverage(w, Source::Engine, reading.is_ok(), method, now)?];
-    if let Ok((mut r, stale_position)) = reading {
+    if let Ok((r, stale_position)) = reading {
         let old = stored::<ReceiverStatus>(w, "receiver_status")?
             .into_iter()
             .find(|s| s.binding_gen == 0);
+        if let Some(prior) = &old
+            && prior.evidence.writer_id == w.head().evidence.writer_id
+            && prior.evidence.boot_id == w.head().evidence.boot_id
+            && same_report(prior, &r, stale_position)
+        {
+            // Confirm the source without restamping or replacing its evidence.
+            return w.publish(&events, now);
+        }
         let frozen = old.as_ref().is_some_and(|old| {
             old.evidence.boot_id == w.head().evidence.boot_id
                 && old.sample_utc_ms.is_some()
@@ -154,30 +193,30 @@ pub(crate) fn import(
             "Engine report; receiver unconfirmed"
         }
         .to_string();
+        // A backwards correction can put an expired fix inside the age window.
+        // Carry uncertainty with that sample, even if the report itself advances.
+        if let Some(prior) = old.as_ref()
+            && prior.evidence.boot_id == w.head().evidence.boot_id
+            && prior.sample_utc_ms.is_some()
+            && prior.sample_utc_ms == r.sample_utc_ms
+            && prior
+                .sample_age_ms(Clock {
+                    boot: &w.head().evidence.boot_id,
+                    ms: now.ms,
+                    trusted_utc_ms: now.utc_ms,
+                })
+                .is_none()
+        {
+            reason.push_str("; ");
+            reason.push_str(SAMPLE_CLOCK_GAP);
+        }
         if stale_position {
-            reason.push_str("; engine reports stale position");
+            reason.push_str("; ");
+            reason.push_str(STALE_POSITION);
         }
         if r.satellites_used == Some(0) || r.hdop == Some(0.0) {
             reason.push_str("; reported zero has uncertain validity");
         }
-        // A repeated read retains the original import time and provenance.
-        if let Some(old) = old.as_ref()
-            && old.evidence.writer_id == w.head().evidence.writer_id
-        {
-            r.import_ms = old.import_ms;
-            let deadline = r.evidence.valid_until_ms;
-            r.evidence = old.evidence.clone();
-            r.evidence.valid_until_ms = deadline;
-            let same_position = old
-                .evidence
-                .reason
-                .contains("engine reports stale position")
-                == stale_position;
-            if *old == r && same_position {
-                return w.publish(&events, now);
-            }
-        }
-        r.import_ms = now.ms;
         let (kind, detail) = match old.as_ref() {
             Some(old)
                 if method == Method::Reconcile
@@ -188,7 +227,7 @@ pub(crate) fn import(
                     reconciling_change(
                         Source::Engine,
                         "receiver_status",
-                        json!(0),
+                        json!(r.binding_gen),
                         &old.evidence,
                         now,
                     ),
@@ -226,7 +265,7 @@ pub(crate) fn units(
         let unit = src.unit(name).ok();
         let now = clock();
         observed |= unit.is_some();
-        let mut evidence = w.head().evidence.clone();
+        let mut evidence = w.observation_evidence();
         evidence.valid_until_ms = None;
         let row = Container {
             evidence,

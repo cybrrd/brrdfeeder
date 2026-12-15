@@ -1,35 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Macawi LLC
 #![forbid(unsafe_code)]
+mod clock;
 mod observer;
 mod watch;
 use brrd_core::catalogue::{INSTALLED_DIR, VerifiedCatalogue};
 use brrd_core::store::{BATCH_MS, Method, RECONCILE_MS, WAL_RETRY_MS};
-use brrd_hostd::{Limits, Result, Stamp, Writer, new_token, wal_budget_blocked};
-use rustix::time::{ClockId, clock_gettime};
+use brrd_hostd::{Limits, Result, Writer, new_token, wal_budget_blocked};
+use clock::Clock;
 use signal_hook::{
     consts::{SIGINT, SIGTERM},
     iterator::Signals,
 };
 use std::path::Path;
 use std::{path::PathBuf, sync::mpsc, thread, time::Duration};
-fn now() -> Stamp {
-    let t = clock_gettime(ClockId::Boottime);
-    Stamp {
-        ms: t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000,
-        utc_ms: Path::new("/run/systemd/timesync/synchronized")
-            .is_file()
-            .then(|| {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()?
-                    .as_millis()
-                    .try_into()
-                    .ok()
-            })
-            .flatten(),
-    }
-}
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let path = PathBuf::from(args.next().ok_or("usage: brrd-hostd STORE")?);
@@ -51,6 +35,8 @@ fn run(path: &Path, catalogue_dir: &Path) -> Result<()> {
     let catalogue = loaded.as_ref().map_err(String::as_str);
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
     let id = new_token()?;
+    let clock = Clock::start();
+    let now = || clock.now();
     let mut writer = loop {
         match Writer::open(path, boot.trim(), &id, now(), Limits::default()) {
             Ok(w) => break w,
@@ -69,7 +55,7 @@ fn run(path: &Path, catalogue_dir: &Path) -> Result<()> {
                 observer::activate(&mut writer, catalogue, now())?;
                 activated = true;
             }
-            observe(&mut writer, &stop, catalogue)
+            observe(&mut writer, &stop, catalogue, &clock)
         })();
         match result {
             Ok(()) => break,
@@ -78,7 +64,7 @@ fn run(path: &Path, catalogue_dir: &Path) -> Result<()> {
                 loop {
                     let stopping = stopping(&stop, WAL_RETRY_MS);
                     match writer.disclose_wal_gap(since, now()) {
-                        Ok(()) if stopping => return finish(writer),
+                        Ok(()) if stopping => return finish(writer, &clock),
                         Ok(()) => break,
                         Err(e) if wal_budget_blocked(e.as_ref()) => {
                             if stopping {
@@ -94,11 +80,11 @@ fn run(path: &Path, catalogue_dir: &Path) -> Result<()> {
             Err(e) => return Err(e),
         }
     }
-    finish(writer)
+    finish(writer, &clock)
 }
 
-fn finish(writer: Writer) -> Result<()> {
-    match writer.stop(now()) {
+fn finish(writer: Writer, clock: &Clock) -> Result<()> {
+    match writer.stop(clock.now()) {
         Err(e) if wal_budget_blocked(e.as_ref()) => Ok(()),
         result => result,
     }
@@ -115,7 +101,9 @@ fn observe(
     writer: &mut Writer,
     stop: &mpsc::Receiver<()>,
     catalogue: observer::Catalogue<'_>,
+    clock: &Clock,
 ) -> Result<()> {
+    let now = || clock.now();
     let mut sources = observer::LinuxStatus;
     let mut watch = watch::Watch::new(Path::new(observer::STATUS));
     let mut host = observer::Host::new(catalogue);
@@ -137,7 +125,9 @@ fn observe(
             console_watch.as_mut().and_then(|watch| watch.changed()),
         ];
         let mapping_hints = [link_watch.changed(), transport_watch.changed()];
+        writer.set_utc_deadline(clock.poll());
         let stamp = now();
+        let trust_changed = stamp.utc_ms.is_some() != writer.head().evidence.utc_trusted.0;
         let full = stamp.ms >= next;
         let inventory_changed = host.observe(writer, full, now)?;
         if full
@@ -165,7 +155,7 @@ fn observe(
                 now,
             )?;
         }
-        if full || status_changed.is_some() {
+        if full || status_changed.is_some() || (trust_changed && stamp.utc_ms.is_some()) {
             observer::import(
                 writer,
                 &mut sources,
@@ -173,8 +163,10 @@ fn observe(
                 now,
             )?;
         }
-        if full {
+        if full || trust_changed {
             writer.running(now())?;
+        }
+        if full {
             next = stamp.ms.saturating_add(RECONCILE_MS);
         }
         if stopping(stop, BATCH_MS) {

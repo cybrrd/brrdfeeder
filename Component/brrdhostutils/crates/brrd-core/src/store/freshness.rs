@@ -166,21 +166,17 @@ impl Snapshot {
             .interval_s
             .filter(|&n| n > 0)
             .and_then(|n| n.checked_mul(1000 * REPORT_INTERVALS));
-        let eligible = |time| {
-            utc_age(clock, time)
-                .zip(limit)
-                .is_some_and(|(age, limit)| age <= limit)
-        };
+        let eligible = |age: Option<u64>| age.zip(limit).is_some_and(|(age, limit)| age <= limit);
         let exited = self.containers.iter().any(|c| {
             c.name == ContainerName::Engine
                 && c.evidence.boot_id == clock.boot
                 && (matches!(c.runtime, Runtime::Stopped | Runtime::Failed)
                     || matches!((&c.invocation,&r.engine_invocation),(Some(a),Some(b)) if a!=b))
         });
-        if !r.evidence.utc_trusted.0
+        if r.clock_trusted == Some(Flag(false))
             || exited
-            || !eligible(r.report_utc_ms)
-            || (sample && !eligible(r.sample_utc_ms))
+            || !eligible(r.report_age_ms(clock))
+            || (sample && !eligible(r.sample_age_ms(clock)))
         {
             return Freshness::Stale;
         }
@@ -188,18 +184,34 @@ impl Snapshot {
     }
 }
 impl ReceiverStatus {
+    // The writer may have recovered UTC since this report was imported.
+    // Check continuity with the original observation, even on an unchanged
+    // row. A small backwards offset must not buy the sample more time.
+    fn source_age_ms(&self, clock: Clock<'_>, source: Option<i64>) -> Option<u64> {
+        let e = &self.evidence;
+        if !e.utc_trusted.0 {
+            return None;
+        }
+        let age = utc_age(clock, source)?;
+        if e.boot_id != clock.boot {
+            return Some(age);
+        }
+        let elapsed = clock.ms.checked_sub(e.observed_ms)?;
+        let projected = e.observed_utc_ms?.checked_add(elapsed.try_into().ok()?)?;
+        if projected.abs_diff(clock.trusted_utc_ms?) > UTC_STEP_MS {
+            return None;
+        }
+        let boot_age = u64::try_from(projected.checked_sub(source?)?).ok()?;
+        Some(age.max(boot_age))
+    }
+
     pub fn report_age_ms(&self, clock: Clock<'_>) -> Option<u64> {
-        self.evidence
-            .utc_trusted
-            .0
-            .then(|| utc_age(clock, self.report_utc_ms))
-            .flatten()
+        self.source_age_ms(clock, self.report_utc_ms)
     }
     pub fn sample_age_ms(&self, clock: Clock<'_>) -> Option<u64> {
-        self.evidence
-            .utc_trusted
-            .0
-            .then(|| utc_age(clock, self.sample_utc_ms))
-            .flatten()
+        if self.evidence.reason.contains(SAMPLE_CLOCK_GAP) {
+            return None;
+        }
+        self.source_age_ms(clock, self.sample_utc_ms)
     }
 }

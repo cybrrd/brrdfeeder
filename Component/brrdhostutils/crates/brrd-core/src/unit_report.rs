@@ -38,12 +38,13 @@ pub fn read_local() -> UnitReport {
     // Advance a trusted same-boot witness using the suspend-aware clock. A
     // retained wall-clock reading from another boot cannot establish UTC now.
     let trusted_utc_ms = snapshot.history_window.first().and_then(|w| {
-        let e = &w.evidence;
-        if e.boot_id != boot.trim() || !e.utc_trusted.0 {
-            return None;
-        }
-        e.observed_utc_ms?
-            .checked_add(ms.checked_sub(e.observed_ms)?.try_into().ok()?)
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_millis()
+            .try_into()
+            .ok()?;
+        trusted_now(&w.evidence, boot.trim(), ms, wall)
     });
     render(
         &snapshot,
@@ -53,6 +54,17 @@ pub fn read_local() -> UnitReport {
             trusted_utc_ms,
         },
     )
+}
+
+// The reader can run before the writer sees a step, or while it is stalled.
+fn trusted_now(e: &Evidence, boot: &str, ms: u64, wall: i64) -> Option<i64> {
+    if e.boot_id != boot || !e.utc_trusted.0 || ms > e.valid_until_ms? {
+        return None;
+    }
+    let estimate = e
+        .observed_utc_ms?
+        .checked_add(ms.checked_sub(e.observed_ms)?.try_into().ok()?)?;
+    (wall.abs_diff(estimate) <= UTC_STEP_MS).then_some(estimate)
 }
 
 /// Read a fresh transaction with a caller-supplied clock (e.g. a bench reader).
@@ -306,7 +318,20 @@ fn jobs(lines: &mut Vec<String>, s: &Snapshot, clock: Clock<'_>) {
         } else {
             fresh
         };
-        lines.push(format!("{job}: {} {:?} ({scope})", fresh.label(), r.state));
+        if slot == Slot::Gps
+            && r.state == SlotState::Faulted
+            && r.evidence.reason.starts_with(PENDING_BRIDGE)
+        {
+            if fresh == Freshness::Current {
+                lines.push("Receiver present. Identification pending.".into());
+            }
+            lines.push(format!(
+                "{job}: {} Pending ({scope}) — {PENDING_BRIDGE}",
+                fresh.label()
+            ));
+        } else {
+            lines.push(format!("{job}: {} {:?} ({scope})", fresh.label(), r.state));
+        }
         witness(lines, &r.evidence, fresh, clock);
         lines.push(format!(
             "  Model: {} | attachment: {} | binding: {}",
@@ -314,9 +339,15 @@ fn jobs(lines: &mut Vec<String>, s: &Snapshot, clock: Clock<'_>) {
             value(r.attachment),
             value(r.binding_gen)
         ));
+        let mapping =
+            if r.selection == Selection::None && r.evidence.reason.contains(MAPPING_UNKNOWN) {
+                "Unknown".into()
+            } else {
+                format!("{:?}", r.selection)
+            };
         lines.push(format!(
-            "  Mapping: {:?} | generation {} | transport {}",
-            r.selection,
+            "  Mapping: {} | generation {} | transport {}",
+            mapping,
             value(r.mapped_gen),
             value(r.transport_ref.as_deref())
         ));
@@ -502,5 +533,39 @@ fn gps(lines: &mut Vec<String>, s: &Snapshot, r: &ReceiverStatus, clock: Clock<'
     );
     if r.satellites_used == Some(0) || r.hdop == Some(0.0) {
         lines.push("  Engine-reported zero; validity uncertain".into());
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn reader_requires_a_live_same_boot_utc_witness() {
+        let mut e = Evidence {
+            revision: 1,
+            boot_id: "B".into(),
+            writer_id: "W".into(),
+            boot_count: 1,
+            source: Source::Writer,
+            method: Method::Event,
+            observed_ms: 100,
+            observed_utc_ms: Some(10000),
+            utc_trusted: Flag(true),
+            valid_until_ms: Some(200),
+            reason: "clock check".into(),
+        };
+        assert_eq!(trusted_now(&e, "B", 200, 10100), Some(10100));
+        for (boot, ms, wall) in [
+            ("C", 200, 10100),
+            ("B", 201, 10101),
+            ("B", 99, 9999),
+            ("B", 200, 5000),
+            ("B", 200, 20000),
+        ] {
+            assert_eq!(trusted_now(&e, boot, ms, wall), None);
+        }
+        e.valid_until_ms = None;
+        assert_eq!(trusted_now(&e, "B", 200, 10100), None);
     }
 }

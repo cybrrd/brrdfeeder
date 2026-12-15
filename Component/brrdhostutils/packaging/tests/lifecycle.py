@@ -114,6 +114,11 @@ for archive in (package, upgrade):
 run("cat", "/var/lib/dpkg/triggers/File")
 initial_accounts = {"/etc/" + n: Path("/etc", n).read_text().splitlines()
                     for n in ("passwd", "group", "shadow", "gshadow")}
+if mode in ("lifecycle", "recovery"):
+    # Include timedated's systemd-managed PrivateTmp directories in the
+    # baseline. Keep the persistent filesystem checks below unchanged.
+    run("busctl", "--system", "get-property", "org.freedesktop.timedate1",
+        "/org/freedesktop/timedate1", "org.freedesktop.timedate1", "NTPSynchronized")
 baseline = manifest()
 save(evidence / "00-baseline.json", baseline)
 previous = baseline

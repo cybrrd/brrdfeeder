@@ -60,10 +60,15 @@
 - [Proposed] **WHEN** the engine supplies only an aggregate count or the report expires
 - [Proposed] **THEN** label missing fields unknown and previous measurements last known. Never synthesise a per-system breakdown or repeated new readings.
 
+#### Scenario: Restricted mapping access
+
+- [Decided: reviewer, 14 Dec 2026] **WHEN** Release A observes a receiver on a stock 0.9.1 unit and cannot inspect the private runtime mapping or the engine’s open port
+- [Decided: reviewer, 14 Dec 2026] **THEN** both tools show port owner unknown and engine receiver unconfirmed. The host observer cannot prove “port held by the engine” on this stock layout. That positive case belongs to a later engine release in which the engine reports what it holds.
+
 #### Scenario: Attached receiver with frozen measurements
 
 - [Proposed] **WHEN** the receiver stays attached, the same running engine holds its port and reports degraded GPS and stale position for hours to days, and status reports repeat the last sample time, satellite count and HDOP
-- [Proposed] **THEN** both utilities show receiver present, port held by the engine, degraded GPS and stale position. Show “Measurements have not advanced since” with the last successful sample time. Label the frozen count and HDOP “Last known” with the last evidenced sample time. A later report or import cannot move that time forward.
+- [Proposed] **THEN** both utilities show receiver present, degraded GPS and stale position. Apply the restricted-access result on stock units. Show “Measurements have not advanced since” with the last successful sample time. Label the frozen count and HDOP “Last known” with the last evidenced sample time. A later report or import cannot move that time forward.
 
 ### Requirement: H07 Telemetry custody
 

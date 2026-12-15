@@ -67,8 +67,30 @@ jobs:
           path: ${{ runner.temp }}/host-updater/
           if-no-files-found: error
           retention-days: 7
+  host-packages:
+    needs: [gate]
+    if: github.repository == 'cybrrd/brrdfeeder' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {fetch-depth: 0, persist-credentials: false, ref: '${{ github.sha }}'}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: '3.13.5'}
+      - name: Provision isolated package toolchain
+        run: bash .github/scripts/setup-hostutils.sh
+      - name: Reproduce and verify the reviewed and inert Debian packages
+        run: bash .github/scripts/build-packages.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-packages
+          path: ${{ runner.temp }}/host-packages/
+          if-no-files-found: error
+          retention-days: 7
   publish-sign:
-    needs: [gate, images, host-updater]
+    needs: [gate, images, host-updater, host-packages]
     if: github.repository == 'cybrrd/brrdfeeder' && startsWith(github.ref, 'refs/tags/v') && vars.RELEASE_APPROVAL_CONFIGURED == 'true'
     environment: release
     runs-on: ubuntu-24.04
@@ -90,12 +112,19 @@ jobs:
         with:
           name: host-updater
           path: ${{ runner.temp }}/host-updater
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: host-packages
+          path: ${{ runner.temp }}/host-packages
       - name: Pinned Python runtime
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.13.5'}
       - name: Verify measured helper and stage release bytes
         id: helper
         run: python3 .github/scripts/release-metadata.py prepare-host
+      - name: Check package pins and derive predicates from the protected run
+        id: packages
+        run: python3 .github/scripts/package-proof.py prepare
       - name: Pinned publication tools (no build)
         run: bash .github/scripts/setup-release.sh publish
       - name: Verify both archives, publish exact digests and keyless-sign
@@ -129,6 +158,26 @@ jobs:
           subject-digest: ${{ steps.helper.outputs.subject-digest }}
           predicate-type: https://github.com/cybrrd/brrdfeeder/attestations/host-helper/v1
           predicate-path: ${{ runner.temp }}/host-predicate.json
+          push-to-registry: false
+          create-storage-record: false
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Attest host package 0.0.1
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        with:
+          subject-name: brrdhostutils_0.0.1_arm64.deb
+          subject-digest: ${{ steps.packages.outputs.inert }}
+          predicate-type: https://github.com/cybrrd/brrdfeeder/attestations/host-package/v1
+          predicate-path: ${{ runner.temp }}/inert-predicate.json
+          push-to-registry: false
+          create-storage-record: false
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Attest host package 0.1.0
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        with:
+          subject-name: brrdhostutils_0.1.0_arm64.deb
+          subject-digest: ${{ steps.packages.outputs.real }}
+          predicate-type: https://github.com/cybrrd/brrdfeeder/attestations/host-package/v1
+          predicate-path: ${{ runner.temp }}/real-predicate.json
           push-to-registry: false
           create-storage-record: false
           github-token: ${{ secrets.GITHUB_TOKEN }}

@@ -29,7 +29,7 @@ def displays():
     screen = run("bash", "-o", "pipefail", "-c",
                  r"""(sleep 0.5; printf '1\033[B\r'; sleep 0.7; printf q) | """
                  "runuser -u nobody -- env TERM=xterm script -qec "
-                 "'stty rows 180 cols 220; exec brrd-config' /dev/null")
+                 "'stty rows 180 cols 360; exec brrd-config' /dev/null")
     screen = " ".join(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", " ", screen).split())
     for line in cli.splitlines():
         if line.startswith(("Position and time", "Receiver present.", "Attachment ",
@@ -39,10 +39,12 @@ def displays():
     return cli, screen
 
 
-def publish(trust=True, age=6):
+def publish(trust=True, age=6, failed=False):
     written = int(time.time() * 1000) - 6000
     gps = dict(state="healthy", fix_quality=2, sat_count=13, hdop=0.82,
                last_reading_ms=written - 107 - (age - 6) * 1000)
+    if failed:
+        gps = dict(state="failed", error_count=15)
     payload = dict(schema_version=1, status_interval_secs=30, inventory={}, links={},
                    written_at=datetime.fromtimestamp(written / 1000, timezone.utc).isoformat(),
                    heartbeat=dict(os_clock_trusted=trust, gps=gps))
@@ -51,7 +53,7 @@ def publish(trust=True, age=6):
     temp.replace(report)
     for _ in range(50):
         if rows("select report_utc_ms from receiver_status") == [(written,)]:
-            return written, gps["last_reading_ms"]
+            return written, gps.get("last_reading_ms")
         time.sleep(0.1)
     raise AssertionError("fixture report was not imported")
 
@@ -86,7 +88,7 @@ service = "brrd-hostd.service"
 engine = "/usr/local/bin/brrdfeeder-engine"
 Path(engine).parent.mkdir(exist_ok=True, parents=True)
 shutil.copy("/usr/bin/sleep", engine)
-run("systemd-run", "--unit=brrdfeeder-engine", "--uid=nobody", engine, "180")
+run("systemd-run", "--unit=brrdfeeder-engine", "--uid=nobody", engine, "300")
 package, = [
     p for p in Path("/inputs").glob("*.deb") if "+fixture" not in p.name]
 run("dpkg", "-i", package)
@@ -129,6 +131,54 @@ check("R1 old sample", ("Sensor state: Current Healthy" in v and
                         for v in displays()))
 publish(trust=False)
 check("R1 veto", ("Sensor state: Last known Healthy" in v for v in displays()))
+
+# Keep the synthetic tty mount stable across the round trip. The fixture
+# owns the backing tree for the read-only sysfs view under /evidence.
+def wait_inventory(expected):
+    for _ in range(300):
+        if (rows("select eligibility from devices") == expected and
+                rows("select coverage_state from coverage where covered_source='host'") == [("observing",)]):
+            return
+        time.sleep(0.2)
+    require(False, "inventory did not reconcile")
+
+
+bridge = Path("/evidence/devices/1-3")
+removed = Path("/evidence/disconnected")
+attachment, = rows("select attachment from devices")[0]
+inode = runtime.stat().st_ino
+alias.unlink()
+bridge.rename(removed)
+wait_inventory([])
+publish(failed=True)
+require(not os.path.lexists(alias) and runtime.is_char_device() and runtime.stat().st_ino == inode
+        and runtime.parent.stat().st_uid == 0 and runtime.parent.stat().st_mode & 0o7777 == 0o700,
+        "missing private stale node or unexpected alias")
+departure = rows("select seq,kind,payload from events where reason='Device disconnected'")
+print("departure", departure)
+check("departure", [len(departure) == 1 and departure[0][1] in ("missed_event", "device_removed")
+                    and any(c["table"] == "devices" and c["before"]["attachment"] == attachment
+                            and c["after"] is None for c in json.loads(departure[0][2])["changes"])])
+views = displays()
+for name, view in zip(("cli", "tui"), views):
+    Path(f"/evidence/unplugged-{name}.txt").write_text(view)
+check("unplugged inventory", ("Inventory: no devices observed" in v and
+                              "Sensor state: Current Failed" in v and
+                              "Receiver present." not in v for v in views))
+check("empty", ("Position and time: Current Empty (covered)" in v for v in views))
+slots = [v.split("Position and time:", 1)[1].split("Inventory:", 1)[0] for v in views]
+check("empty evidence", (all(x in slot for x in ("runtime mapping access denied", "GPS alias absent",
+                                                 "Mapping: Unknown", "Engine use: unconfirmed"))
+                         for slot in slots))
+removed.rename(bridge)
+alias.symlink_to("ttyUSB0")
+wait_inventory([("pending",)])
+publish()
+check("new attachment", [rows("select attachment from devices")[0][0] != attachment])
+check("return", ("Receiver present. Identification pending." in v and
+                  "Position and time: Current Pending" in v and
+                  "alias targets USB 001/003 10c4:ea60" in v.split("Attachment ", 1)[0]
+                  for v in displays()))
 
 # Positive control only. Expose the synthetic endpoint and share inode and uid.
 run("systemctl", "stop", "brrdfeeder-engine")

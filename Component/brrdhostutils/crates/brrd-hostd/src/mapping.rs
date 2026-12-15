@@ -8,10 +8,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Default, PartialEq)]
+pub(super) enum Alias {
+    #[default]
+    Unknown,
+    Absent,
+    Resolved,
+}
+
 #[derive(Default)]
 pub(super) struct Mapping {
     pub usb: Option<Usb>,
-    pub alias: bool,
+    pub alias: Alias,
     pub runtime: bool,
     pub rules: Vec<String>,
     pub notes: Vec<String>,
@@ -197,19 +205,31 @@ impl Mapping {
         }
     }
 
-    fn collect(alias: &Path, runtime: &Path, engine: Option<&Unit>) -> Self {
+    pub(super) fn collect(alias: &Path, runtime: &Path, engine: Option<&Unit>) -> Self {
         let mut m = Self::default();
         let link = m.observe("GPS alias", character(alias));
         let endpoint = m.observe("runtime mapping", character(runtime));
         let alias_dev = link.flatten();
-        m.alias = alias_dev.is_some();
-        if !m.alias {
-            if fs::read_link(alias).is_ok() {
-                m.notes
-                    .push("legacy GPS link observed, target unresolved".into());
-                m.incomplete = true;
-            } else if link.is_some() {
-                m.notes.push("GPS alias absent".into());
+        // Following a dangling symlink also gives ENOENT. Require absence
+        // of the directory entry itself before using it as negative evidence.
+        if alias_dev.is_some() {
+            m.alias = Alias::Resolved;
+        } else {
+            match fs::symlink_metadata(alias) {
+                Ok(meta) if meta.is_symlink() => {
+                    m.notes
+                        .push("legacy GPS link observed, target unresolved".into());
+                    m.incomplete = true;
+                }
+                Err(e) if link == Some(None) && e.kind() == std::io::ErrorKind::NotFound => {
+                    m.alias = Alias::Absent;
+                    m.notes.push("GPS alias absent".into());
+                }
+                _ if link == Some(None) => {
+                    m.incomplete = true;
+                    m.notes.push("GPS alias unavailable".into());
+                }
+                _ => {}
             }
         }
         let runtime_dev = endpoint
@@ -322,6 +342,8 @@ pub(super) fn project(
         c.covered_source == Source::Host
             && c.coverage_state == CoverageState::Observing
             && c.evidence.writer_id == w.head().evidence.writer_id
+            && c.evidence.boot_id == w.head().evidence.boot_id
+            && c.last_positive_ms.is_some_and(|t| t <= now.ms)
             && c.deadline_ms.is_some_and(|t| t >= now.ms)
     });
     if !covered {
@@ -338,7 +360,13 @@ pub(super) fn project(
     let evidence = w.observation_evidence();
     let unavailable = !matches!(&result, Ok(m) if !m.incomplete);
     let mapped = result.unwrap_or_default();
-    let current = mapped.usb.as_ref().and_then(|u| {
+    // A private runtime node can outlive the receiver. Only the covered
+    // inventory and the link establish absence. Without a catalogue, any
+    // unclassified USB device leaves candidacy open.
+    let empty = candidates.is_empty()
+        && mapped.alias == Alias::Absent
+        && (catalogue.is_some() || devices.is_empty());
+    let current = mapped.usb.as_ref().filter(|_| !empty).and_then(|u| {
         devices.iter().find(|d| {
             d.evidence.boot_id == *boot && d.details.get("descriptor") == Some(&u.descriptor())
         })
@@ -378,7 +406,7 @@ pub(super) fn project(
             reason.push_str(&warning);
         }
     }
-    if mapped.alias {
+    if mapped.alias == Alias::Resolved {
         reason.push_str("; legacy GPS link observed");
     }
     if unavailable {
@@ -423,10 +451,10 @@ pub(super) fn project(
         SlotState::Faulted
     } else if attach.is_some() {
         SlotState::Ready
-    } else if unavailable || !candidates.is_empty() {
-        SlotState::Faulted
-    } else {
+    } else if empty {
         SlotState::Empty
+    } else {
+        SlotState::Faulted
     };
     let mut gps = SlotStatus {
         evidence: evidence.clone(),
@@ -523,7 +551,7 @@ mod tests {
         let missing = tempfile::tempdir().unwrap();
         let alias = Path::new("/dev/zero");
         let placeholder = Mapping::collect(alias, Path::new("/dev/null"), None);
-        assert!(placeholder.alias && !placeholder.runtime);
+        assert!(placeholder.alias == Alias::Resolved && !placeholder.runtime);
         assert!(
             placeholder
                 .notes
@@ -531,7 +559,7 @@ mod tests {
                 .any(|note| note == "runtime placeholder observed")
         );
         let unknown = Mapping::collect(alias, missing.path(), None);
-        assert!(unknown.alias && unknown.incomplete && !unknown.runtime);
+        assert!(unknown.alias == Alias::Resolved && unknown.incomplete && !unknown.runtime);
         assert!(
             unknown
                 .notes

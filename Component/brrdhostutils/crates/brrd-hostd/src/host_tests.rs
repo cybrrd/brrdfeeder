@@ -57,7 +57,7 @@ impl MappingSource for Link {
     fn mapping(&mut self, engine: Option<&Unit>) -> Result<Mapping> {
         Ok(Mapping {
             usb: Some(puck()),
-            alias: true,
+            alias: mapping::Alias::Resolved,
             runtime: true,
             rules: vec!["99-fixture.rules".into()],
             notes: Vec::new(),
@@ -490,6 +490,146 @@ fn recycled_device_number_cannot_confirm_use() -> Result<()> {
             .evidence
             .reason
             .contains("attachment unconfirmed")
+    );
+    Ok(())
+}
+
+struct Paths<'a> {
+    alias: &'a std::path::Path,
+    runtime: &'a std::path::Path,
+}
+
+impl MappingSource for Paths<'_> {
+    fn mapping(&mut self, _: Option<&Unit>) -> Result<Mapping> {
+        Ok(Mapping::collect(self.alias, self.runtime, None))
+    }
+}
+
+#[test]
+fn empty_requires_observed_absence() -> Result<()> {
+    use std::path::Path;
+    let (dir, mut w, _) = fixture()?;
+    let absent = dir.path().join("missing");
+    let dangling = dir.path().join("dangling");
+    std::os::unix::fs::symlink(&absent, &dangling)?;
+    let catalogue = brrd_core::catalogue::VerifiedCatalogue::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalogue"),
+    )?;
+    let mut inv = Inventory::new(Ok(&catalogue));
+    let mut bus = BusSource::default();
+    let mut ms = 10_000;
+    // A peripheral with no GPS match must not count as a receiver.
+    let peripheral = Usb {
+        vendor: 0x1d6b,
+        product: 2,
+        ..puck()
+    };
+    for scan in [vec![], vec![peripheral], vec![bridge(3)]] {
+        let present = scan == [bridge(3)];
+        bus.scan = scan;
+        inv.observe(&mut w, &mut bus, true, || stamp(ms))?;
+        for (alias, link_note) in [
+            (absent.as_path(), "GPS alias absent"),
+            (Path::new("/dev/zero"), "legacy GPS link observed"),
+            (dir.path(), "GPS alias unavailable"),
+            (
+                dangling.as_path(),
+                "legacy GPS link observed, target unresolved",
+            ),
+        ] {
+            for (runtime, node_note) in [
+                (absent.as_path(), "runtime mapping absent"),
+                (Path::new("/dev/zero"), "runtime node observed"),
+                (dir.path(), "runtime mapping unavailable"),
+            ] {
+                ms += 1;
+                mapping::project(
+                    &mut w,
+                    Some(&catalogue),
+                    &mut Paths { alias, runtime },
+                    None,
+                    Method::Reconcile,
+                    || stamp(ms),
+                )?;
+                let s = snapshot(&dir)?;
+                let slot = &s.slots[0];
+                let reason = &slot.evidence.reason;
+                eprintln!(
+                    "devices={} bridge={present} {:?} {reason}",
+                    s.devices.len(),
+                    slot.state
+                );
+                assert!(
+                    reason.contains(link_note) && reason.contains(node_note),
+                    "{reason}"
+                );
+                assert_eq!(
+                    slot.state,
+                    if !present && alias == absent {
+                        SlotState::Empty
+                    } else {
+                        SlotState::Faulted
+                    },
+                    "{reason}"
+                );
+                assert_eq!(reason.starts_with(PENDING_BRIDGE), present);
+                assert!(slot.attachment.is_none() && slot.engine_gen.is_none());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn incomplete_inventory_cannot_establish_empty() -> Result<()> {
+    let (dir, mut w, _) = fixture()?;
+    let absent = dir.path().join("missing");
+    let mut paths = Paths {
+        alias: &absent,
+        runtime: dir.path(),
+    };
+    let mut inv = Inventory::default();
+    let mut bus = BusSource {
+        fail: true,
+        ..Default::default()
+    };
+    inv.observe(&mut w, &mut bus, true, || stamp(10_000))?;
+    mapping::project(&mut w, None, &mut paths, None, Method::Reconcile, || {
+        stamp(10_000)
+    })?;
+    assert!(snapshot(&dir)?.slots.is_empty());
+
+    bus.fail = false;
+    inv.observe(&mut w, &mut bus, true, || stamp(11_000))?;
+    mapping::project(&mut w, None, &mut paths, None, Method::Reconcile, || {
+        stamp(11_001 + LEASE_MS)
+    })?;
+    assert!(snapshot(&dir)?.slots.is_empty());
+
+    // With an unclassified attachment, a refused catalogue leaves candidacy unknown.
+    bus.scan.push(bridge(3));
+    let now = stamp(12_000 + LEASE_MS);
+    inv.observe(&mut w, &mut bus, true, || now)?;
+    mapping::project(&mut w, None, &mut paths, None, Method::Reconcile, || now)?;
+    let prior = snapshot(&dir)?.slots;
+    assert_eq!(prior[0].state, SlotState::Faulted);
+    bus.fail = true;
+    bus.scan.clear();
+    let later = stamp(now.ms + 1);
+    inv.observe(&mut w, &mut bus, true, || later)?;
+    mapping::project(&mut w, None, &mut paths, None, Method::Reconcile, || later)?;
+    let s = snapshot(&dir)?;
+    assert_eq!(s.slots, prior);
+    assert_eq!(
+        s.slot_freshness(
+            s.slots.first(),
+            Clock {
+                boot: "B",
+                ms: later.ms,
+                trusted_utc_ms: later.utc_ms
+            }
+        ),
+        Freshness::Stale
     );
     Ok(())
 }

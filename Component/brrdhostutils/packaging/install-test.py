@@ -64,7 +64,7 @@ for case in run_cases:
     evidence.mkdir()
     options = ["--tmpfs", "/usr/share/doc/brrdhostutils:size=4k,mode=0755"] if case == "enospc" else []
     if case == "bench":
-        usb = work / "devices/1-3"
+        usb = evidence / "devices/1-3"
         (usb / "ttyUSB0").mkdir(parents=True)
         for key, value in [("busnum", "1"), ("devnum", "3"), ("idVendor", "10c4"), ("idProduct", "ea60")]:
             (usb / key).write_text(value)

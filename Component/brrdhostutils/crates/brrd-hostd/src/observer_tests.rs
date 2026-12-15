@@ -470,3 +470,56 @@ fn clock_changes_affect_freshness_without_an_import() -> Result<()> {
     }
     Ok(())
 }
+
+// These fields currently have fixed parser defaults. Inject one change at the
+// parsed-report boundary and exercise the same reconcile and writer as import.
+fn displayed_correction(mutate: impl FnOnce(&mut ReceiverStatus)) -> Result<()> {
+    let (dir, mut w, mut src) = fixture()?;
+    import(&mut w, &mut src, Method::Event, || stamp(10_000))?;
+    let before = snapshot(&dir)?;
+    let now = stamp(11_000);
+    let (mut r, stale) = report::parse(&src.report, w.observation_evidence(), now)?;
+    assert!(same_report(&before.receiver_status[0], &r, stale));
+    mutate(&mut r);
+    publish_report(&mut w, Ok((r.clone(), stale)), Method::Reconcile, now)?;
+    let after = snapshot(&dir)?;
+    let event = after.events.last().unwrap();
+    assert_eq!(event.kind, EventKind::MissedEvent);
+    assert_eq!(event.seq, before.history_window[0].head_seq + 2);
+    assert_eq!(event.payload.detail["affected_key"], json!([r.binding_gen]));
+    let stored = after
+        .receiver_status
+        .iter()
+        .find(|s| s.binding_gen == r.binding_gen)
+        .unwrap();
+    assert_eq!(stored.evidence.revision, event.revision);
+    assert_eq!(stored.import_ms, now.ms);
+    r.evidence = stored.evidence.clone();
+    assert_eq!(stored, &r);
+    Ok(())
+}
+
+#[test]
+fn displayed_binding_gen_correction() -> Result<()> {
+    displayed_correction(|r| r.binding_gen = 1)
+}
+
+#[test]
+fn displayed_engine_invocation_correction() -> Result<()> {
+    displayed_correction(|r| r.engine_invocation = Some("engine-2".into()))
+}
+
+#[test]
+fn displayed_rating_correction() -> Result<()> {
+    displayed_correction(|r| r.rating = Some(Rating::Acceptable))
+}
+
+#[test]
+fn displayed_cleared_correction() -> Result<()> {
+    displayed_correction(|r| r.cleared = Some(Flag(false)))
+}
+
+#[test]
+fn displayed_per_system_correction() -> Result<()> {
+    displayed_correction(|r| r.per_system = Some([("GPS".into(), 8)].into()))
+}

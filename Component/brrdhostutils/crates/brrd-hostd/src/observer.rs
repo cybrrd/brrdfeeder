@@ -133,7 +133,9 @@ const STALE_POSITION: &str = "engine reports stale position";
 // Compare only the facts imported by report::parse. The host can compute a
 // different expiry for the same input when its clock witness changes.
 fn same_report(old: &ReceiverStatus, new: &ReceiverStatus, stale_position: bool) -> bool {
-    old.report_utc_ms == new.report_utc_ms
+    old.binding_gen == new.binding_gen
+        && old.engine_invocation == new.engine_invocation
+        && old.report_utc_ms == new.report_utc_ms
         && old.sample_utc_ms == new.sample_utc_ms
         && old.interval_s == new.interval_s
         && old.sensor_state == new.sensor_state
@@ -141,7 +143,10 @@ fn same_report(old: &ReceiverStatus, new: &ReceiverStatus, stale_position: bool)
         && old.satellites_used == new.satellites_used
         && old.hdop == new.hdop
         && old.error_count == new.error_count
+        && old.rating == new.rating
         && old.clock_trusted == new.clock_trusted
+        && old.cleared == new.cleared
+        && old.per_system == new.per_system
         && old.evidence.reason.contains(STALE_POSITION) == stale_position
 }
 
@@ -154,6 +159,15 @@ pub(crate) fn import(
     let bytes = src.report();
     let now = clock();
     let reading = bytes.and_then(|b| report::parse(&b, w.observation_evidence(), now));
+    publish_report(w, reading, method, now)
+}
+
+fn publish_report(
+    w: &mut Writer,
+    reading: Result<(ReceiverStatus, bool)>,
+    method: Method,
+    now: Stamp,
+) -> Result<()> {
     let mut events = vec![coverage(w, Source::Engine, reading.is_ok(), method, now)?];
     if let Ok((r, stale_position)) = reading {
         let old = stored::<ReceiverStatus>(w, "receiver_status")?
@@ -213,7 +227,7 @@ pub(crate) fn import(
                     reconciling_change(
                         Source::Engine,
                         "receiver_status",
-                        json!(0),
+                        json!(r.binding_gen),
                         &old.evidence,
                         now,
                     ),

@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Macawi LLC
 # Native compiler on AMD64 or ARM64; immutable Go 1.27.3 multi-platform index.
 ARG BUILDPLATFORM
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.3@sha256:957861185dbf29d93668ace41e011d091c6e779953d47f0316ef2cc58e28fe2b AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 ARG TARGETARCH=arm64
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off
 WORKDIR /src

@@ -46,6 +46,7 @@ func (commands) Run(bin string, args ...string) ([]byte, error) {
 }
 
 type Updater struct {
+	hostSwapped   bool
 	policyTest    *policyEnvironment // Test-only canonical path/probe/activation overrides.
 	cfg           Config
 	state         State
@@ -81,6 +82,11 @@ func (u *Updater) execute(mode string) (result error) {
 	if e = u.load(); e != nil {
 		return e
 	}
+	if mode == "poll-updater" || mode == "recover" {
+		if handled, err := u.recoverHostPackage(); handled || err != nil {
+			return err
+		}
+	}
 	if mode == "authorize-policy-retry" {
 		return u.authorizePolicyRetry()
 	}
@@ -112,7 +118,7 @@ func (u *Updater) execute(mode string) (result error) {
 		// Boot recovery is local-only: no poll, pull or package installation.
 		return nil
 	case "poll-updater":
-		return u.pollHost()
+		return u.hostTick()
 	case "poll":
 		// The timer is the only trigger: no PathExists reactivation on a
 		// retained mailbox. Recovery occurs before fetching, under one lock.

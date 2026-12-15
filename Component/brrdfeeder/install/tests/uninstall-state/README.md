@@ -143,3 +143,15 @@ and that the old launcher is restored last. Native kit execution remains pending
 The Helper 5 packaging baseline is now the released 0.9.0 commit 9faae55f.
 The census change replaces only that immutable Git object ID; projected
 uninstall destinations and deletion policy are unchanged.
+
+## Host utilities helper (0.9.2)
+
+The private updater directory gains two root-owned 0600 regular files,
+`host-package-state.json` and `host-package-candidate.deb`. The first retains
+enrollment, replay and recovery evidence. The second holds staged bytes.
+Both use the existing atomic temporary family. The projection follows the
+helper's literal suffixes. Both files are covered by uninstall fixtures and
+separate validator removal controls. Debian owns the installed payload and
+its service. The feeder uninstall does not purge them. Reinstallation after
+explicit removal of updater history requires separate reconciliation before
+re-enrollment.

@@ -24,6 +24,8 @@ type packageHistory struct {
 	Inert    string               `json:"inert_sha256"`
 	Highest  *hostPackageManifest `json:"highest"`
 	Phase    string               `json:"phase"`
+	Proof    *hostPackageManifest `json:"rollback_proof"`
+	Purges   uint32               `json:"purges"`
 	Attempts uint32               `json:"attempts"`
 }
 
@@ -45,7 +47,7 @@ func (u *Updater) readPackageHistory() (*packageHistory, error) {
 		return nil, err
 	}
 	var h packageHistory
-	if strictJSON(raw, &h) != nil || h.Schema != 1 || h.Node != u.cfg.Node || h.Ring != u.cfg.Ring || (h.Inert != "" && (h.Ring != "dev" || !imageIDRE.MatchString(h.Inert))) {
+	if strictJSON(raw, &h) != nil || h.Schema != 1 || h.Node != u.cfg.Node || h.Ring != u.cfg.Ring || (h.Ring == "dev" && h.Inert == "") || (h.Inert != "" && (h.Ring != "dev" || !imageIDRE.MatchString(h.Inert))) {
 		return nil, errors.New("invalid package history or enrollment")
 	}
 	// Reject omitted fields and partial records, including attempts reset by null.
@@ -62,7 +64,23 @@ func (u *Updater) readPackageHistory() (*packageHistory, error) {
 			return nil, errors.New("inert history pin mismatch")
 		}
 	}
+	if h.Proof != nil {
+		b, _ := json.Marshal(h.Proof)
+		if _, err = verifyHostPackage(b, u.keys, h.Ring); err != nil || h.Proof.Version != "0.0.1" || h.Proof.SHA256 != h.Inert || h.Highest == nil || h.Proof.Build > h.Highest.Build || h.Proof.Sequence > h.Highest.Sequence {
+			return nil, errors.New("invalid rollback receipt")
+		}
+	}
+	if h.Purges > 2 || (h.Purges > 0 && h.Attempts != 1) {
+		return nil, errors.New("invalid package retry count")
+	}
 	switch h.Phase {
+	case "installing", "reverting", "proof-purge", "proved", "rolled-back", "applied":
+		if h.Highest != nil && h.Attempts == 1 {
+			if (h.Phase == "proof-purge" || h.Phase == "proved") && h.Highest.Version != "0.0.1" || h.Phase == "proved" && h.Proof == nil || h.Phase == "applied" && h.Highest.Version != "0.1.0" {
+				return nil, errors.New("wrong package transaction identity")
+			}
+			return &h, nil
+		}
 	case "enrolled":
 		if h.Highest == nil && h.Attempts == 0 {
 			return &h, nil
@@ -103,6 +121,7 @@ func (u *Updater) rememberPackage(h *packageHistory, m hostPackageManifest) erro
 	if h.Highest == nil || m.Build > h.Highest.Build {
 		h.Phase = "seen"
 		h.Attempts = 0
+		h.Purges = 0
 	}
 	h.Highest = &m
 	return u.savePackage(h)
@@ -177,6 +196,9 @@ func (u *Updater) preparePackage(h *packageHistory, arch, helper string) (string
 	m, err := verifyHostPackage(b, u.keys, u.cfg.Ring)
 	if err != nil {
 		return "", err
+	}
+	if m.Version == "0.1.0" && h.Inert != "" && h.Proof == nil {
+		return "", errors.New("dev rollback proof required")
 	}
 	if err = u.rememberPackage(h, m); err != nil {
 		return "", err

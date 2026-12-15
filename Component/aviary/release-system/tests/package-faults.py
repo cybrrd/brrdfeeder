@@ -9,6 +9,12 @@ import tempfile
 
 SOURCE = Path(__file__).resolve().parents[1]
 CASES = [
+    ("host_package_transaction.go", "h.Purges >= 2", "Transaction/purge"),
+    ("host_package_transaction.go", 'state != "installed"', "Transaction/partial"),
+    ("host_package_transaction.go", 'h.Phase != "seen" || h.Highest == nil || h.Attempts != 0', "Transaction/normal"),
+    ("host_package_system.go", 'fields[5] == "hold"', "Database/hold"),
+    ("host_package_system.go", 'fields[1] != m.Version', "Database/other"),
+
     ("host_package.go", "m.Sequence < p.Sequence", "Proof/sequence"),
     ("host_package.go", "m.Build < p.Build", "Excluded"),
     ("host_package.go", "m.Build > p.Build && m.Version <= p.Version", "Proof/relabel"),
@@ -19,7 +25,7 @@ CASES = [
     ("host_package.go", "inodes < 2*inodeReserve", "Proof/inodes"),
     ("host_package.go", "h.Node != u.cfg.Node", "Proof/history-node"),
     ("host_package_archive.go", "h.Uid != 0", "InertMembers/owner"),
-    ("host_package_archive.go", "seen[h.Name] {", "InertMembers/duplicate"),
+    ("host_package_archive.go", "|| seen[h.Name] {", "InertMembers/duplicate"),
     ("host_package_archive.go", "h.Mode != 0644", "InertMembers/executable"),
 ]
 
@@ -47,7 +53,8 @@ with tempfile.TemporaryDirectory() as work:
         if source.count(guard) != 1:
             raise SystemExit("guard missing or ambiguous: " + guard)
         check(root, test, False)
-        path.write_text(source.replace(guard, "false && " + guard))
+        replacement = "|| false {" if guard.startswith("||") else "false && (" + guard + ")"
+        path.write_text(source.replace(guard, replacement))
         check(root, test, True)
         path.write_text(source)
         print("detected", test, flush=True)

@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Macawi LLC
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"runtime"
+	"testing"
+	"time"
+)
+
+func TestHostPackageDisposableOS(t *testing.T) {
+	if os.Geteuid() != 0 || os.Getenv("INERT_OS") != "1" {
+		t.Fatal("container only")
+	}
+	if _, err := os.Stat("/run/.containerenv"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile("/proc/net/route"); err != nil || len(bytes.Split(bytes.TrimSpace(data), []byte("\n"))) != 1 {
+		t.Fatal("isolated network required")
+	}
+	if runtime.GOARCH != "arm64" {
+		if b, e := exec.Command("dpkg", "--add-architecture", "arm64").CombinedOutput(); e != nil {
+			t.Fatal(e, string(b))
+		}
+	}
+	before, e := os.ReadFile("/var/log/dpkg.log")
+	if e != nil && !os.IsNotExist(e) {
+		t.Fatal(e)
+	}
+	u, h, path := prepared(t)
+	err := withDebLock(time.Now().Add(250*time.Second), func(d *systemDeb) error {
+		return u.installPackage(h, d, path, "arm64", "8")
+	})
+	t.Log("after install", err, h.Phase, h.Attempts, h.Purges)
+	if err != nil || h.Phase != "proved" || h.Purges != 1 {
+		t.Fatal("disposable install + purge failed")
+	}
+	after, e := os.ReadFile("/var/log/dpkg.log")
+	if e != nil || !bytes.HasPrefix(after, before) {
+		t.Fatal("missing dpkg log")
+	}
+	delta := after[len(before):]
+	if bytes.Contains(delta, []byte(" trigproc ")) || !bytes.Contains(delta, []byte(" status installed brrdhostutils")) || !bytes.Contains(delta, []byte(" status not-installed brrdhostutils")) {
+		t.Fatal("unexpected dpkg transitions or trigger activity")
+	}
+	t.Log("dpkg installed then removed the proof, zero trigproc events")
+}

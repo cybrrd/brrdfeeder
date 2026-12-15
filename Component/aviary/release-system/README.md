@@ -181,7 +181,7 @@ executable stage and numeric status. This does not enable host publication.
 ```sh
 ./brrdfeeder-release publish-updater --updater-only \
   --ring dev --architecture arm64 \
-  --sha256 <standalone-executable-sha256> --build-seq 7 --sequence 1 \
+  --sha256 <standalone-executable-sha256> --build-seq 8 --sequence 1 \
   --salt updater-three --out updater.unsigned.json
 ```
 
@@ -190,7 +190,7 @@ signing/publication is blocked pending a separately validated S5 endpoint; no
 caller loads the private key. The installed verifier/recovery remains tested.
 Distinct signed domain cybrrd.host-updater.v1, explicit updater_only=true,
 architecture, ring/cohort, sequence/build, expiry and SHA256 are all checked.
-Build the example with `build-host.sh` (`main.updaterBuild=7`); candidate identity must match.
+Build the example with `build-host.sh` (`main.updaterBuild=8`); candidate identity must match.
 Serve its bytes at /releases/v1/updater/<sha256>/linux-arm64/brrdfeeder-release.
 No manifest URL can redirect the artifact downloader. Each failed executable
 retains its attempt receipt; 32-entry history cap then requires operator review.
@@ -280,3 +280,47 @@ no-op remains unchanged. CLI exit 75 is nonzero, not a claim that an update ran.
 Both the helper and installed poll units must be updated together through the
 installer's host setup. An engine-only update, or a helper-only replacement
 that leaves old units installed, does not migrate `SuccessExitStatus`.
+
+### Optional arm64 host utilities
+
+Build 8 adds a separate package check under the existing updater lock on
+`poll-updater`. A helper swap consumes the tick. Clock deferral still allows
+the independent, non-expiring package signature to be checked. Running engine
+and console image labels must meet the signed floors.
+
+Enrollment requires prior verification of package absence and issuance
+history. Provision the following compact JSON with the actual node ID, ring
+and approved dev proof digest, without a trailing newline, as a new root-only
+0600 file in the private updater directory named `host-package-state.json`.
+Use an empty inert digest outside dev. Never overwrite or reconstruct a lost
+record from this example. Missing state disables installation.
+
+```json
+{"schema":1,"node_id":"example","ring":"dev","inert_sha256":"<approved digest>","highest":null,"phase":"enrolled","rollback_proof":null,"purges":0,"attempts":0}
+```
+
+The helper accepts only a dev data proof and the byte-pinned first install
+of 0.1.0. Debian tools, Python 3 with SQLite and the standard system manager
+are required. Dev records a successful inert install and deliberate purge
+before accepting the service package. The service must be active with fresh
+coverage from all four sources and all twelve payload files intact. The
+journal retains the signed high-water mark through failures. On interruption
+the next recovery or host tick restores absence. One install and at most two
+purges are allowed. Rollback discards newly created observer data. A locked
+service account may remain. Unknown package identities and exhausted budgets
+require intervention. Keep the original history for reconciliation.
+
+Run `go test -race -count=1 -v -run '^TestHostPackage' ./...` and
+`python3 tests/package-faults.py` for offline checks. They use disposable
+archives and simulated package transactions. Qualify real dpkg, triggers,
+observer and timer behavior separately on a matching system.
+
+With the frozen package available, run
+`python3 tests/package-candidate.py "$DEB"` to check all file and script pins
+and exercise the service package with a simulated installation backend.
+With the local contract OS image in `TEST_OS_IMAGE`, run
+`python3 tests/package-inert.py` to exercise real dpkg in a disposable
+network-isolated Podman container. The latter uses a synthetic data proof,
+records install and purge transitions and rejects trigger processing. The
+image and runtime checks are simulated. Neither check establishes delivery
+by a native unit timer.

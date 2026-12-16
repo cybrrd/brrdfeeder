@@ -11,7 +11,7 @@ out=$(cd -- "$1" && pwd)
 export CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-readonly helper_ldflags='-s -w -buildid= -X main.updaterBuild=7'
+readonly helper_ldflags='-s -w -buildid= -X main.updaterBuild=8'
 build() {
   go build -a -mod=readonly -trimpath -buildvcs=false \
     -ldflags="$helper_ldflags" -o "$1" .

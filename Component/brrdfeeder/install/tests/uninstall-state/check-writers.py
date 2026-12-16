@@ -312,6 +312,10 @@ def destinations(extracted):
     # Fixed aliases below resolve generic dir/path parameters in these writers.
     for source,items in extracted.items():
         joined='\n'.join(items)
+        if source.endswith('/host_package.go') and '"host-package-" + name' in joined:
+            for expression in items:
+                match=re.fullmatch(r'call u \. packagePath \("([^"/]+)"\)',expression)
+                if match: output.add(p/('host-package-'+match[1]))
         if source.endswith('/storage.go'):
             for prefix,parents in [('.update-',(s,p,e)),('.pending-',(p,))]:
                 if '"'+prefix+'*"' in joined:

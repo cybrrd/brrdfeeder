@@ -1268,7 +1268,7 @@ readonly BLUETOOTH_HELPER="/usr/local/libexec/brrdfeeder-bluetooth"
 readonly STATE_DIR="/var/lib/brrdfeeder"
 # Standalone ARM64 host executable: reproduced twice by build-host.sh with
 # the pinned Go toolchain. Publication is a separate operator step, never tags.
-readonly RELEASE_HELPER_SHA256="1c34e0e727b7a59ff78948c160da635d95a24d2b8c9c81ca330632f63823c6c2"
+readonly RELEASE_HELPER_SHA256="4e992f6914a0cdeb08a9cbf5cddfa6177e59a6235f29b18439f162e269a30217"
 readonly RELEASE_HELPER_URL="https://get.cybrrd.com/releases/v1/updater/${RELEASE_HELPER_SHA256}/linux-arm64/brrdfeeder-release"
 
 # Zitadel OAuth Device Flow (BRRDfeeder-tier enrollment — binds feeder to user account)
@@ -2041,7 +2041,7 @@ def validate(path, uid, gid):
         owned_file(path, 0, 0, (0o600,))
     elif path == STATE / 'engine_policy_outcome.json':
         owned_file(path, 0, 0, (0o644,))
-    elif path == PRIVATE / 'engine-policy-budget.json':
+    elif path.parent == PRIVATE and name in ('engine-policy-budget.json', 'host-package-state.json', 'host-package-candidate.deb'):
         owned_directory(PRIVATE, 0, 0, (0o700,))
         owned_file(path, 0, 0, (0o600,))
     elif path == STATE / 'credentials':
@@ -2332,7 +2332,7 @@ for entry in /var/lib/brrdfeeder/*; do
 done
 for entry in /var/lib/brrdfeeder-updater/*; do
   case ${entry##*/} in state.json|lock|launch.lock|host-state.json|host-transaction.json|pending.failed.json|rejected.json|.update-*) safe_file "$entry";;
-    engine-policy-budget.json|attempt.json|pending_update.json|.pending-*|.host-recover-*) safe_added_state "$entry";;
+    host-package-state.json|host-package-candidate.deb|engine-policy-budget.json|attempt.json|pending_update.json|.pending-*|.host-recover-*) safe_added_state "$entry";;
     rejected-pending-*) [[ -d $entry ]] && safe_tree "$entry" || die "invalid rejected-pending record: $entry";;
     *) die "unrecognised updater state: $entry";; esac
 done

@@ -22,6 +22,8 @@ INSTALL=ROOT/'Component/brrdfeeder/install'
 # validator. Nothing is written to product source; mutated scripts live in /tmp
 # inside the disposable OS and execute the complete uninstall entrypoint.
 RULES=[
+    ('package-history', "'host-package-state.json'", "'missing-package-state.json'"),
+    ('package-download', "'host-package-candidate.deb'", "'missing-package-candidate.deb'"),
     ('public-attempt', "if path == STATE / 'release_attempt.json':", "if path == STATE / 'missing-release-attempt.json':"),
     ('private-attempt', "elif path == PRIVATE / 'attempt.json':", "elif path == PRIVATE / 'missing-attempt.json':"),
     ('credentials-directory', "elif path == STATE / 'credentials':", "elif path == STATE / 'missing-credentials':"),

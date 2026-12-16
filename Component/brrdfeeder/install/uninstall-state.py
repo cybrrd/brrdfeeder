@@ -116,7 +116,7 @@ def validate(path, uid, gid):
         owned_file(path, 0, 0, (0o600,))
     elif path == STATE / 'engine_policy_outcome.json':
         owned_file(path, 0, 0, (0o644,))
-    elif path == PRIVATE / 'engine-policy-budget.json':
+    elif path.parent == PRIVATE and name in ('engine-policy-budget.json', 'host-package-state.json', 'host-package-candidate.deb'):
         owned_directory(PRIVATE, 0, 0, (0o700,))
         owned_file(path, 0, 0, (0o600,))
     elif path == STATE / 'credentials':

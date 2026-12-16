@@ -27,9 +27,9 @@ const hostBinary = "/usr/local/libexec/brrdfeeder-release"
 const selfTestReply = "brrdfeeder-release self-test v1\n"
 const maxHostBinary = 32 << 20
 
-// Build/release pipeline sets -X main.updaterBuild; the 0.9.1 candidate host
-// artifact is migration-enabled build 7. A blank journal never removes this embedded floor.
-var updaterBuild = "7"
+// Build/release pipeline sets -X main.updaterBuild; the 0.9.2 candidate host
+// artifact is package-capable build 8. A blank journal never removes this embedded floor.
+var updaterBuild = "8"
 
 // A different signed domain AND explicit boolean prevent a package release
 // from smuggling a host executable into an engine/console transaction.
@@ -224,6 +224,7 @@ func (u *Updater) pollHostAt(binary, receipt string) error {
 	if e = u.switchHost(binary, receipt, b, probe); e != nil {
 		return e
 	}
+	u.hostSwapped = true
 	s.Build = m.Build
 	return atomicJSON(path, s, 0600)
 }

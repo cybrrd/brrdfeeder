@@ -207,9 +207,9 @@ fn customer_udev_is_the_verbatim_hardened_block() {
 fn customer_quadlet_has_the_nonroot_identity_contract() {
     let quadlet = include_str!("../../deploy/quadlet/brrdfeeder-engine.container");
     assert!(ACTIVATE.contains("User=$uid:$gid"));
-    assert!(ACTIVATE.contains("GroupAdd=$dialout"));
+    assert!(ACTIVATE.contains("PodmanArgs=--group-add=$dialout"));
     for line in [
-        "User=1001:20", "GroupAdd=20",
+        "User=1001:20", "PodmanArgs=--group-add=20",
         "DropCapability=ALL", "AddCapability=CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_TIME",
         "ReadOnly=true", "LimitCORE=0", "Pull=never", "Network=host",
         "PodmanArgs=--cidfile=%t/%N.cid", "Notify=false",

@@ -14,7 +14,8 @@ Pull=never
 Environment=BRRDFEEDER_CHANNEL=latest
 Volume=/var/lib/brrdfeeder-status:/var/lib/brrdfeeder-status:rw
 Tmpfs=/etc/brrdfeeder/capture:size=50M,mode=01777
-GroupAdd=20
+# Quadlet 4.9 requires supplementary groups via PodmanArgs.
+PodmanArgs=--group-add=20
 Image=localhost/brrdfeeder-engine:verified
 ContainerName=brrdfeeder-engine
 PodmanArgs=--cgroups=split

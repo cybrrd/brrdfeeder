@@ -24,7 +24,7 @@ if [[ ! -c /dev/rfkill ]]; then rfkill='\|^AddDevice=/dev/rfkill:|d'; fi
 for name in brrdfeeder-engine brrdhouse; do
     target="/etc/containers/systemd/$name.container"
     sed -e "s/:verified$/:$release/" -e "s/^User=1001:20$/User=$uid:$gid/" \
-        -e "s/^GroupAdd=20$/GroupAdd=$dialout/" -e "s/BRRDFEEDER_CHANNEL=latest/BRRDFEEDER_CHANNEL=$channel/" \
+        -e "s/^PodmanArgs=--group-add=20$/PodmanArgs=--group-add=$dialout/" -e "s/BRRDFEEDER_CHANNEL=latest/BRRDFEEDER_CHANNEL=$channel/" \
         -e "$rfkill" \
         "$name.container" > "$target.new"
     mv -fT "$target.new" "$target"

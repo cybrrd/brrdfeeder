@@ -14,12 +14,20 @@
 //! The outcome must equal `tests/conformance/predictions.json`, which was committed before this
 //! test first ran. A harness that cannot see a defect it was told about fails here.
 
-use cybrrd_rid_core::{decode_single_message, RidPack};
+use cybrrd_rid_core::{decode_message_pack_strict, decode_single_message, RidPack};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 const VECTORS: &str = include_str!("conformance/vectors/messages.jsonl");
+const PACKS: &str = include_str!("conformance/vectors/packs.jsonl");
 const PREDICTIONS: &str = include_str!("conformance/predictions.json");
+
+/// Fields the decoder output can be mapped to at all (for scoring rejected frames).
+const EXPOSED: &[&str] = &[
+    "F-BID-UASID", "F-LOC-STATUS", "F-LOC-LAT", "F-LOC-LON", "F-LOC-GEOALT", "F-AU0-TYPE", "F-AUN-TYPE",
+    "F-AU0-LASTPAGE", "F-AU0-LENGTH", "F-AU0-TIMESTAMP", "F-SID-TYPE", "F-SID-TEXT", "F-SYS-OPLAT",
+    "F-SYS-OPLON", "F-SYS-OPALT", "F-OID-ID",
+];
 const ASTM_EPOCH_UNIX: u64 = 1_546_300_800;
 
 /// What the decoder reports for one field.
@@ -33,7 +41,7 @@ enum Observed {
 
 /// Today's decoder output mapped to register field IDs. `None` means the decoder does not
 /// report the field at all.
-fn observe(pack: &RidPack, field: &str, message: &[u8]) -> Option<Observed> {
+fn observe(pack: &RidPack, field: &str, message: &[u8], in_pack: bool) -> Option<Observed> {
     let text = |s: Option<&str>| Some(s.map_or(Observed::NoValue, |v| Observed::Value(Value::from(v))));
     let num = |n: Option<f64>| Some(n.map_or(Observed::NoValue, |v| Observed::Value(Value::from(v))));
     match field {
@@ -45,6 +53,9 @@ fn observe(pack: &RidPack, field: &str, message: &[u8]) -> Option<Observed> {
         "F-LOC-LAT" => num(pack.drone_pos.map(|p| p.lat)),
         "F-LOC-LON" => num(pack.drone_pos.map(|p| p.lon)),
         "F-LOC-GEOALT" => num(pack.drone_pos.and_then(|p| p.alt_m).map(f64::from)),
+        // Inside a pack the decoder keeps only the first authentication message, so a later page
+        // cannot be told apart from page 0: report it as not observable rather than a false match.
+        "F-AUN-TYPE" if in_pack => None,
         "F-AU0-TYPE" | "F-AUN-TYPE" => pack.auth.map(|a| Observed::Value(Value::from(a.auth_type))),
         "F-AU0-LASTPAGE" => pack.auth.map(|a| a.last_page_index.map_or(Observed::NoValue, |v| Observed::Value(Value::from(v)))),
         "F-AU0-LENGTH" => pack.auth.map(|a| a.total_length.map_or(Observed::NoValue, |v| Observed::Value(Value::from(v)))),
@@ -68,6 +79,22 @@ fn expected_value(field: &str, expected: &Value) -> Option<Value> {
         "F-BID-UASID" => get("value").or_else(|| get("uuid")).or_else(|| get("session_id_hex")),
         "F-AU0-TIMESTAMP" | "F-LOC-STATUS" | "F-AU0-TYPE" | "F-AUN-TYPE" | "F-SID-TYPE" => get("raw"),
         _ => get("value"),
+    }
+}
+
+fn hex_bytes(h: &str) -> Vec<u8> {
+    (0..h.len() / 2).map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).expect("hex")).collect()
+}
+
+fn score(tally: &mut Tally, id: &str, observed: Option<Observed>, want: Option<Value>) {
+    match (observed, want) {
+        (None, _) => tally.absent += 1,
+        (Some(Observed::Value(got)), Some(want)) if same(&got, &want) => tally.pass += 1,
+        (Some(Observed::NoValue), None) => tally.pass += 1,
+        (Some(got), want) => {
+            tally.fail += 1;
+            tally.failures.push(format!("{id}: got {got:?}, want {want:?}"));
+        }
     }
 }
 
@@ -117,7 +144,7 @@ fn decoder_matches_preregistered_predictions() {
         for (field, expected) in v["fields"].as_object().expect("fields") {
             let tally = tallies.entry(field.clone()).or_default();
             let want = expected_value(field, expected);
-            match (observe(&pack, field, &bytes), want) {
+            match (observe(&pack, field, &bytes, false), want) {
                 (None, _) => tally.absent += 1,
                 (Some(Observed::Value(got)), Some(want)) if same(&got, &want) => tally.pass += 1,
                 (Some(Observed::NoValue), None) => tally.pass += 1,
@@ -160,4 +187,66 @@ fn decoder_matches_preregistered_predictions() {
         }
     }
     assert!(mismatches.is_empty(), "outcome differs from the pre-registered predictions:\n{}", mismatches.join("\n"));
+}
+
+#[test]
+fn packs_match_preregistered_predictions() {
+    let mut pack_fields: BTreeMap<String, Tally> = BTreeMap::new();
+    let mut pack_messages: BTreeMap<String, Tally> = BTreeMap::new();
+    let mut packs = 0;
+    for line in PACKS.lines().filter(|l| !l.trim().is_empty()) {
+        let v: Value = serde_json::from_str(line).expect("pack vector JSON");
+        if v.get("header").is_some() {
+            continue;
+        }
+        packs += 1;
+        let id = v["id"].as_str().expect("id");
+        let decoded = decode_message_pack_strict(&hex_bytes(v["hex"].as_str().expect("hex")));
+        for field in v["fields"].as_object().expect("fields").keys() {
+            let tally = pack_fields.entry(field.clone()).or_default();
+            if field == "F-PACK-MESSAGES" && decoded.is_err() {
+                tally.fail += 1;
+                tally.failures.push(format!("{id}: frame rejected, messages not kept"));
+            } else {
+                tally.absent += 1;
+            }
+        }
+        for m in v["messages"].as_array().expect("messages") {
+            let bytes = hex_bytes(m["hex"].as_str().expect("message hex"));
+            let mid = format!("{id}#{}", m["index"]);
+            for (field, expected) in m["fields"].as_object().expect("message fields") {
+                let tally = pack_messages.entry(field.clone()).or_default();
+                let want = expected_value(field, expected);
+                let observed = match &decoded {
+                    Ok(pack) => observe(pack, field, &bytes, true),
+                    Err(_) if EXPOSED.contains(&field.as_str()) && field != "F-AUN-TYPE" => {
+                        tally.fail += 1;
+                        tally.failures.push(format!("{mid}: frame rejected"));
+                        continue;
+                    }
+                    Err(_) => None,
+                };
+                score(tally, &mid, observed, want);
+            }
+        }
+    }
+    let predictions: Value = serde_json::from_str(PREDICTIONS).expect("predictions JSON");
+    let want_fields = predictions["pack"]["pack_fields"].as_object().expect("pack_fields");
+    let want_messages = predictions["pack"]["pack_messages"].as_object().expect("pack_messages");
+    println!("packs: {packs} vectors");
+    let mut mismatches = Vec::new();
+    for (label, tallies, wants) in [("pack", &pack_fields, want_fields), ("in-pack", &pack_messages, want_messages)] {
+        for (field, t) in tallies {
+            let actual = verdict(t);
+            let want = wants.get(field).and_then(Value::as_str).unwrap_or("absent");
+            println!("{label:8} {field:18} {:>4} {:>4} {:>6}  {actual:8} {want:8}", t.pass, t.fail, t.absent);
+            for f in &t.failures {
+                println!("    {f}");
+            }
+            if actual != want {
+                mismatches.push(format!("{label} {field}: actual {actual}, predicted {want}"));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "pack outcome differs from the pre-registered predictions:\n{}", mismatches.join("\n"));
 }

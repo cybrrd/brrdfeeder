@@ -19,7 +19,7 @@ updates:
       cargo-version: {patterns: ['*'], applies-to: version-updates}
       cargo-security: {patterns: ['*'], applies-to: security-updates}
   - package-ecosystem: gomod
-    directories: [/Component/brrdhouse, /Component/aviary/release-system]
+    directories: [/Component/brrdhouse]
     schedule: {interval: weekly}
     groups:
       go-version: {patterns: ['*'], applies-to: version-updates}
@@ -31,7 +31,7 @@ updates:
       actions-version: {patterns: ['*'], applies-to: version-updates}
       actions-security: {patterns: ['*'], applies-to: security-updates}
   - package-ecosystem: docker
-    directories: [/Component/aviary/engine, /Component/aviary/release-system, /Component/brrdhouse, /Component/brrdfeeder/install/tests]
+    directories: [/Component/aviary/engine, /Component/brrdhouse, /Component/brrdfeeder/install/tests]
     schedule: {interval: weekly}
     groups:
       containers-version: {patterns: ['*'], applies-to: version-updates}

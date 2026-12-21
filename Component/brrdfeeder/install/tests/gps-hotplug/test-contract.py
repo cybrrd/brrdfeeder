@@ -8,6 +8,9 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from runtime_fixture import shipped, runtime as bundled
 import pty
 import re
 import select
@@ -157,30 +160,21 @@ class Hotplug(unittest.TestCase):
 
 
 class Wiring(unittest.TestCase):
-    def test_installed_runtime_files_retain_uninstall_ownership_markers(self):
-        uninstall = (INSTALL/'uninstall.sh').read_text()
-        installer = (INSTALL/'brrdfeeder-install.sh').read_text()
-        files = {'/usr/local/libexec/brrdfeeder-gps-runtime': INSTALL/'gps-runtime.py'}
-        for ext in ('service', 'timer'):
-            files[f'/etc/systemd/system/brrdfeeder-gps-runtime.{ext}'] = (
-                ROOT/f'Component/aviary/deploy/quadlet/brrdfeeder-gps-runtime.{ext}')
-        for installed, source in files.items():
-            with self.subTest(installed=installed):
-                marker = re.search(re.escape(installed) + r"\|([^']+)'", uninstall)
-                self.assertIsNotNone(marker, 'installed runtime file lacks uninstall ownership rule')
-                content = source.read_text()
-                self.assertIn(marker[1], content)
-                self.assertIn(content, installer)
+    def test_installed_runtime_files(self):
+        self.assertIn("install -m 0755 gps-runtime.py /usr/local/libexec/brrdfeeder-gps-runtime",shipped())
+        for ext in ("service", "timer"):
+            name = f"brrdfeeder-gps-runtime.{ext}"
+            self.assertEqual(bundled()[name],(ROOT/"Component/aviary/deploy/quadlet"/name).read_text())
 
     def test_helper_is_embedded_and_never_rewrites_gps_required(self):
         helper = (INSTALL/'gps-runtime.py').read_text()
-        installer = (INSTALL/'brrdfeeder-install.sh').read_text()
+        installer = shipped()
         self.assertIn(helper, installer)
         self.assertNotRegex(helper, r"required['\"]?\s*[]\)]?\s*=")
         self.assertNotIn('safe_dump', helper)
 
     def test_add_trigger_and_timer_mirror_bluetooth_shape_without_claiming_bridge(self):
-        installer = (INSTALL/'brrdfeeder-install.sh').read_text()
+        installer = shipped()
         deployed = (ROOT/'Component/aviary/deploy/udev/99-cybrrd-brrdfeeder.rules').read_text()
         for source in (installer, deployed):
             lines = [line for line in source.splitlines()

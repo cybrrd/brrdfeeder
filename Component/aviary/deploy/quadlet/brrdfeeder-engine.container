@@ -7,13 +7,15 @@ Wants=network-online.target
 Wants=brrdfeeder-memory.service brrdfeeder-memory.timer
 After=brrdfeeder-memory.service
 StartLimitIntervalSec=0
-# The BRRDfeeder installer owns this system timer. Wants is non-fatal on persistent
-# tiers but ensures a provisioned black box starts with the engine.
-After=brrdfeeder-blackbox.timer
-Wants=brrdfeeder-blackbox.timer
+Documentation=https://github.com/cybrrd/brrdfeeder
 
 [Container]
-# Operator replaces with the complete pinned image after test-node-3 proof.
+Pull=never
+Environment=BRRDFEEDER_CHANNEL=latest
+Volume=/var/lib/brrdfeeder-status:/var/lib/brrdfeeder-status:rw
+Tmpfs=/etc/brrdfeeder/capture:size=50M,mode=01777
+# Quadlet 4.9 requires supplementary groups via PodmanArgs.
+PodmanArgs=--group-add=20
 Image=localhost/brrdfeeder-engine:verified
 ContainerName=brrdfeeder-engine
 PodmanArgs=--cgroups=split
@@ -26,10 +28,10 @@ DropCapability=ALL
 AddCapability=CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_TIME
 # Do NOT set NoNewPrivileges=true: exec must acquire the image's three file
 # capabilities. No ambient/all capabilities and no root user required.
-Volume=/etc/brrdfeeder/config.yaml:/etc/brrdfeeder/config.yaml:ro,Z
-Volume=/etc/brrdfeeder/secrets:/etc/brrdfeeder/secrets:ro,Z
-Volume=/var/lib/brrdfeeder:/var/lib/brrdfeeder:rw,Z
-Volume=/var/lib/brrdfeeder/credentials:/var/lib/brrdfeeder/credentials:rw,Z
+Volume=/etc/brrdfeeder/config.yaml:/etc/brrdfeeder/config.yaml:ro
+Volume=/etc/brrdfeeder/secrets:/etc/brrdfeeder/secrets:ro
+Volume=/var/lib/brrdfeeder:/var/lib/brrdfeeder:rw
+Volume=/var/lib/brrdfeeder/credentials:/var/lib/brrdfeeder/credentials:rw
 AddDevice=/run/brrdfeeder-gps/device:/dev/cybrrd_gps:rw
 Environment=BRRDFEEDER_GPS_TRANSPORT=/dev/cybrrd_gps
 # Remove this mapping if rfkill support is not provisioned. It does not enable
@@ -48,7 +50,7 @@ Environment=BRRDFEEDER_ENABLE_AIRSPACE_PUBLISHER=true
 # invocations and cannot supply that. Asserted by tools/check-quadlet-cidfile.sh.
 PodmanArgs=--cidfile=%t/%N.cid
 Environment=BRRDFEEDER_IDENTITY_INVOCATION=${INVOCATION_ID}
-Volume=%t/brrdfeeder-identity:/run/brrdfeeder-identity:ro,Z
+Volume=%t/brrdfeeder-identity:/run/brrdfeeder-identity:ro
 # Conmon readiness must precede ExecStartPost; application/health readiness
 # would deadlock an engine waiting for its post-start identity handoff.
 Notify=false

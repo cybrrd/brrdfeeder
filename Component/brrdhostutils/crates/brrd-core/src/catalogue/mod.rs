@@ -3,7 +3,6 @@
 //! A complete authenticated snapshot of the host package's model catalogue.
 mod format;
 mod matching;
-use ed25519_dalek::{Signature, VerifyingKey};
 pub use format::{Model, Status, Strength, UsbRule};
 pub use matching::{Attachment, Match};
 use rustix::fs::{Mode, OFlags, open, openat};
@@ -17,7 +16,8 @@ use std::{
 };
 
 pub const INSTALLED_DIR: &str = "/usr/share/brrdhostutils/catalogue";
-const PUBLIC_KEY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/catalogue.pub"));
+// This binary and its matching model files travel in the signed release.
+const RELEASE_INDEX: &[u8] = include_bytes!("../../../../catalogue/catalogue.json");
 const JSON_LIMIT: usize = 64 * 1024;
 const INDEX: &str = "catalogue.json";
 
@@ -35,13 +35,9 @@ impl VerifiedCatalogue {
         &self.models
     }
 
-    /// Read installed or staged catalogue files with the build's dedicated key.
+    /// Reject an index from another release, even if its member hashes agree.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let raw: &[u8; 32] = PUBLIC_KEY
-            .try_into()
-            .map_err(|_| "catalogue public key is absent")?;
-        let key = VerifyingKey::from_bytes(raw).map_err(|_| "invalid catalogue public key")?;
-        verify(path, &key)
+        verify(path, RELEASE_INDEX)
     }
 }
 
@@ -72,18 +68,7 @@ fn read_file(dir: &File, name: &str, limit: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn authenticate(dir: &File, name: &str, bytes: &[u8], key: &VerifyingKey) -> Result<(), String> {
-    let raw = read_file(dir, &format!("{name}.sig"), 64)?;
-    let sig =
-        Signature::from_slice(&raw).map_err(|_| format!("invalid signature length for {name}"))?;
-    key.verify_strict(bytes, &sig)
-        .map_err(|_| format!("invalid signature for {name}"))
-}
-
-fn verify(path: &Path, key: &VerifyingKey) -> Result<VerifiedCatalogue, String> {
-    if key.is_weak() {
-        return Err("invalid catalogue public key".into());
-    }
+fn verify(path: &Path, index_bytes: &[u8]) -> Result<VerifiedCatalogue, String> {
     let dir = File::from(
         open(
             path,
@@ -93,10 +78,12 @@ fn verify(path: &Path, key: &VerifyingKey) -> Result<VerifiedCatalogue, String> 
         .map_err(|_| "cannot open catalogue directory")?,
     );
     let raw = read_file(&dir, INDEX, JSON_LIMIT)?;
-    authenticate(&dir, INDEX, &raw, key)?;
+    if raw != index_bytes {
+        return Err("catalogue index differs from release".into());
+    }
     let index = format::index(&raw)?;
     let digest = hex::encode(Sha256::digest(&raw));
-    let mut expected = BTreeSet::from([INDEX.to_owned(), format!("{INDEX}.sig")]);
+    let mut expected = BTreeSet::from([INDEX.to_owned()]);
     let mut models = Vec::new();
     for member in index.models {
         let name = format!("{}.json", member.key);
@@ -104,9 +91,7 @@ fn verify(path: &Path, key: &VerifyingKey) -> Result<VerifiedCatalogue, String> 
         if hex::encode(Sha256::digest(&bytes)) != member.sha256 {
             return Err(format!("digest mismatch for {name}"));
         }
-        authenticate(&dir, &name, &bytes, key)?;
         models.push(format::model(&bytes, &member.key)?);
-        expected.insert(format!("{name}.sig"));
         expected.insert(name);
     }
     for entry in fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))

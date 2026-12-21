@@ -33,7 +33,7 @@ mechanism is broken.
   To revoke the previous credential, contact support through
   [GitHub Issues](https://github.com/cybrrd/brrdfeeder/issues) (Install help) or
   [admin@cybrrd.com](mailto:admin@cybrrd.com);
-  [local uninstall does not deregister the node](../../Component/brrdfeeder/install/README.md#status-support-and-uninstall).
+  [local uninstall does not deregister the node](https://github.com/cybrrd/brrdfeeder/blob/9445770c2316807e04c124b0f774a0a4a458853b/Component/brrdfeeder/install/README.md#status-support-and-uninstall).
   Automatic revocation is planned for 0.9.1.
 - No beta end-to-end archive retention duration or permanent-copy custody
   guarantee is established here. Heartbeat retention is distinct from telemetry.

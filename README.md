@@ -4,15 +4,17 @@
 
 [![Scorecard workflow](https://github.com/cybrrd/brrdfeeder/actions/workflows/scorecard.yml/badge.svg)](https://github.com/cybrrd/brrdfeeder/actions/workflows/scorecard.yml)
 
-BRRDfeeder receives Remote ID observations. This repository contains its engine,
-BRRDhouse local console, installer and update tooling.
+BRRDfeeder 0.95.0 receives Remote ID observations on a 64-bit Raspberry Pi.
+Local capture and the BRRDhouse console work without GPS or enrollment.
+Cloud upload is off on fresh installations.
 
-- [Install](https://get.cybrrd.com)
+- [Install and update on Debian 13 or Raspberry Pi OS Trixie](Component/brrdfeeder/install/README.md)
+- [Signed releases](https://github.com/cybrrd/brrdfeeder/releases)
+- [Host utilities and supported devices](Component/brrdhostutils/README.md)
 - [Specifications](docs/specs/README.md)
 - [Release evidence](docs/specs/SBOM.md)
 
 - [Engine](Component/aviary/README.md)
-- [Installer](Component/brrdfeeder/install/README.md)
 - [Console](Component/brrdhouse/README.md)
 - [Release workflow and maintainer setup](.github/RELEASING.md)
 - [Security reporting](SECURITY.md)

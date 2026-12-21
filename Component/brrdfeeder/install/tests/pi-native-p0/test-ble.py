@@ -60,10 +60,8 @@ class BLE(unittest.TestCase):
         self.root=Path(self.temp.name); self.config=self.root/'config.yaml'; self.receipt=self.root/'.bluetooth-prior.json'
         self.usb=self.root/'usb'; self.usb.mkdir()
         self.hci=self.root/'hci'; self.hci.mkdir()
-        # A real render of the shipped template; measured position below is a FIXTURE.
-        text=(INSTALL/'brrdfeeder-install.sh').read_text()
-        self.template=text.split("<<'CFGEOF'\n",1)[1].split('\nCFGEOF',1)[0]
-        self.config.write_text(self.template.replace('EDIT-ME-wlanX','wlan1').replace('EDIT-ME-node','fixture'))
+        self.template=(ROOT/'Component/aviary/config.yaml').read_text()
+        self.config.write_text(self.template.replace('local-example','fixture'))
         self.config.chmod(0o644)
         self.systemd=Systemd()
         self.systemd.engine='active'; self.systemd.pid='42'
@@ -240,11 +238,8 @@ class BLE(unittest.TestCase):
         self.assertLess(calls.index(('stop',ble.ENGINE)),calls.index(('write',self.config)))
         self.assertLess(calls.index(('write',self.receipt)),calls.index(('stop',ble.UNIT)))
         self.assertLess(calls.index(('mask',ble.UNIT)),calls.index(('DOWN',)))
-        install=(INSTALL/'brrdfeeder-install.sh').read_text(); uninstall=(INSTALL/'uninstall.sh').read_text()
-        embedded=install.split("<<'BLUETOOTH_EOF'\n",1)[1].split('\nBLUETOOTH_EOF',1)[0]+'\n'
-        self.assertEqual(embedded,(INSTALL/'bluetooth-state.py').read_text())
-        self.assertLess(uninstall.index('stop_unit system brrdfeeder-engine.service'),uninstall.index('act python3 /usr/local/libexec/brrdfeeder-bluetooth restore'))
-        self.assertLess(uninstall.index('brrdfeeder-bluetooth restore'),uninstall.index('for file in /etc/systemd/system/brrdfeeder-updater.path'))
+        install=(INSTALL/'activate.sh').read_text()
+        self.assertIn("install -m 0755 bluetooth-state.py /usr/local/libexec/brrdfeeder-bluetooth",install)
 
 
 class Safety(unittest.TestCase):
@@ -258,17 +253,6 @@ class Safety(unittest.TestCase):
             self.assertEqual(run.call_args.args[0],['podman','container','exists','brrdfeeder-engine'])
         with patch.object(ble.shutil,'which',return_value=None), patch.object(ble.subprocess,'run') as run:
             ble.container_gone(); run.assert_not_called()
-    def test_restore_helper_permissions_guard_executes(self):
-        # Execute the shipped validation loop with inert stat/diagnostic functions.
-        source=(INSTALL/'uninstall.sh').read_text()
-        guard=source.split('  for helper_path in ',1)[1].split('\n  python3 /usr/local/libexec/brrdfeeder-bluetooth check',1)[0]
-        script='''set -euo pipefail
-die() { echo "$*"; exit 3; }
-stat() { if [[ $2 == %u ]]; then echo "$FIXTURE_UID"; else echo "$FIXTURE_MODE"; fi; }
-for helper_path in '''+guard+'\n'
-        for uid,mode,rc in [(0,'755',0),(1000,'755',3),(0,'777',3),(0,'775',3),(0,'700',0)]:
-            result=subprocess.run(['bash','-c',script],env=dict(os.environ,FIXTURE_UID=str(uid),FIXTURE_MODE=mode),capture_output=True,text=True)
-            self.assertEqual(result.returncode,rc,result.stderr+result.stdout)
     def test_real_path_validation_refuses_symlinks_and_nonroot(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'state'; p.write_text('{}'); link=Path(tmp)/'link'; link.symlink_to(p)

@@ -6,9 +6,7 @@ version = 1
 path = [
     "catalogue-src/RBM-0003.json",
     "catalogue-src/RBM-0008.json",
-    "catalogue-trust/ed25519.pub",
     "catalogue/*.json",
-    "catalogue/*.json.sig",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Macawi LLC"

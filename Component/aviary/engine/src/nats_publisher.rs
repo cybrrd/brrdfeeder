@@ -61,6 +61,7 @@ pub struct NatsHandle {
 }
 #[derive(Default)]
 pub struct NatsStatus {
+    local: bool,
     client: arc_swap::ArcSwapOption<Client>,
     pub last_publish_ms: AtomicU64,
     pub spool_bytes: AtomicU64,
@@ -69,6 +70,9 @@ pub struct NatsStatus {
 }
 impl NatsStatus {
     pub fn connection_state(&self) -> String {
+        if self.local {
+            return "disabled".into();
+        }
         self.client
             .load()
             .as_ref()
@@ -77,6 +81,20 @@ impl NatsStatus {
     }
 }
 impl NatsHandle {
+    /// No broker, disk queue, reconnect, or credential task in local mode.
+    pub fn local(counters: DropCounters) -> Self {
+        Self {
+            rotation: watch::channel(0).0,
+            rotated: watch::channel(0).1,
+            tx: mpsc::channel(1).0,
+            counters,
+            status: Arc::new(NatsStatus {
+                local: true,
+                ..Default::default()
+            }),
+        }
+    }
+
     pub async fn rotate_credentials(&self) -> bool {
         self.rotation.send_modify(|n| *n = n.saturating_add(1));
         let generation = *self.rotation.borrow();
@@ -101,6 +119,9 @@ impl NatsHandle {
         self.enqueue(subject, payload, true).await
     }
     async fn enqueue(&self, subject: String, payload: Vec<u8>, retained_by_caller: bool) -> bool {
+        if self.status.local {
+            return false;
+        }
         let message = Outbound::new(subject, payload);
         let capture_ms = message.capture_ms;
         let (accepted, receipt) = oneshot::channel();
@@ -125,30 +146,12 @@ impl NatsHandle {
     }
 }
 
-/// #185 Phase 3 Drop 1c — the inbound control channel. When present, the
-/// supervisor also binds a durable JetStream pull consumer on `stream` filtered
-/// to `subject`, runs each message through the E-CNP-001 verification membrane
-/// (`blue_policy::process_blue`), logs the verdict, and acks. VERIFY ONLY — no
-/// execution (Drop 2). Re-bound on every reconnect so a node offline at
-/// issue-time still pulls its pending Blue the moment it returns.
-#[derive(Clone)]
-pub struct ControlConfig {
-    pub node_id: String,
-    pub stream: String,
-    pub subject: String,
-    pub state_path: std::path::PathBuf,
-    /// Verified running identity's policy floor. None refuses every update;
-    /// runtime ENV or build sequence alone cannot establish this precondition.
-    pub running_build_seq: Option<u64>,
-}
-
 /// Open durable state before capture starts. A broken/locked store fails loud;
 /// no implicit RAM-only fallback can silently discard the only saved copy.
 pub fn start(
     broker_urls: Vec<String>,
     credentials_path: String,
     counters: DropCounters,
-    control: Option<ControlConfig>,
     config: &Config,
 ) -> std::io::Result<NatsHandle> {
     let spool = Spool::open(config)?;
@@ -216,7 +219,6 @@ pub fn start(
         wake,
         broker_urls,
         credentials_path,
-        control,
         status,
         rotation_rx,
         rotated_tx,
@@ -232,7 +234,6 @@ async fn supervisor_loop(
     wake: Arc<Notify>,
     broker_urls: Vec<String>,
     credentials_path: String,
-    control: Option<ControlConfig>,
     status: Arc<NatsStatus>,
     mut rotation: watch::Receiver<u64>,
     rotated: watch::Sender<u64>,
@@ -261,21 +262,7 @@ async fn supervisor_loop(
         };
         status.client.store(Some(Arc::new(client.clone())));
         rotated.send_replace(generation);
-        let consumer = control
-            .as_ref()
-            .map(|ctrl| tokio::spawn(control_consumer(client.clone(), ctrl.clone())));
-        let outcome = pump(
-            &client,
-            &spool,
-            &wake,
-            &status,
-            &mut rotation,
-            control.as_ref(),
-        )
-        .await;
-        if let Some(task) = consumer {
-            task.abort();
-        }
+        let outcome = pump(&client, &spool, &wake, &status, &mut rotation).await;
         status.client.store(None);
         drop(client);
         if matches!(outcome, PumpExit::Wedged) {
@@ -284,131 +271,14 @@ async fn supervisor_loop(
     }
 }
 
-/// #185 Drop 1c — the inbound E-CNP-001 verification membrane. Binds a durable
-/// JetStream pull consumer (so a Blue issued while the node was offline is
-/// delivered on return), runs each control packet through
-/// `blue_policy::process_blue`, logs the verdict, and acks. VERIFY ONLY — Drop 1
-/// never executes. Panic-free (#179): every error logs and returns/continues;
-/// the supervisor respawns this on the next connect.
-/// Bind the durable control consumer and open its message stream as ONE
-/// fallible unit, so the caller can retry the whole sequence on a backoff.
-/// (A slow/transient first attempt on a non-ideal link must not leave the
-/// membrane permanently idle — the #185 hummingbird/test-node-3 bind-fragility.)
-async fn bind_control_membrane(
-    js: &async_nats::jetstream::Context,
-    ctrl: &ControlConfig,
-    durable: &str,
-) -> Result<async_nats::jetstream::consumer::pull::Stream, String> {
-    use async_nats::jetstream;
-    let stream = js
-        .get_stream(&ctrl.stream)
-        .await
-        .map_err(|e| format!("get_stream {}: {e}", ctrl.stream))?;
-    let consumer = stream
-        .get_or_create_consumer(
-            durable,
-            jetstream::consumer::pull::Config {
-                durable_name: Some(durable.to_string()),
-                filter_subject: ctrl.subject.clone(),
-                ack_policy: jetstream::consumer::AckPolicy::Explicit,
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|e| format!("bind consumer {durable}: {e}"))?;
-    consumer
-        .messages()
-        .await
-        .map_err(|e| format!("consumer.messages: {e}"))
-}
-
-async fn control_consumer(client: Client, ctrl: ControlConfig) {
-    use crate::blue_policy::{self, Verdict};
-    use async_nats::jetstream;
-    use futures::StreamExt;
-
-    // The default JetStream request timeout (5s) is too tight for non-ideal
-    // edge links: the get_stream/get_or_create_consumer request-replies time out
-    // on a slow first attempt and the membrane never binds (reproduced live on
-    // hummingbird at 60ms RTT, and on test-node-3 over LTE). Extend it.
-    let mut js = jetstream::new(client);
-    js.set_timeout(std::time::Duration::from_secs(30));
-
-    // Bind-retry-with-backoff. Previously a single timeout `return`ed, killing
-    // the membrane until a NATS *reconnect* — but the connection stays up after
-    // a JS-API timeout, so no reconnect fires and the node sits control-less
-    // forever. Retry the whole bind on a capped backoff so a slow/transient
-    // first attempt self-heals. Telemetry/heartbeat keep flowing on the same
-    // (healthy) connection throughout; only the control membrane is retrying.
-    let durable = format!("blue-{}", ctrl.node_id);
-    let mut backoff = std::time::Duration::from_secs(2);
-    let max_backoff = std::time::Duration::from_secs(60);
-    let mut messages = loop {
-        match bind_control_membrane(&js, &ctrl, &durable).await {
-            Ok(m) => break m,
-            Err(e) => {
-                eprintln!(
-                    "[blue] membrane bind failed ({e}) — retrying in {}s (control idle until then)",
-                    backoff.as_secs()
-                );
-                tokio::time::sleep(jittered_delay(backoff)).await;
-                backoff = (backoff * 2).min(max_backoff);
-            }
-        }
-    };
-    let state = blue_policy::PolicyState::load(&ctrl.state_path);
-    println!(
-        "[blue] control membrane bound: stream={} filter={} durable={} (verify-only)",
-        ctrl.stream, ctrl.subject, durable
-    );
-
-    while let Some(item) = messages.next().await {
-        let msg = match item {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("[blue] message stream error: {e}");
-                continue;
-            }
-        };
-        let outcome = blue_policy::process_blue(
-            &msg.payload,
-            &ctrl.node_id,
-            &state,
-            ctrl.running_build_seq,
-            &blue_policy::KEYRING,
-        );
-        match (&outcome.verdict, &outcome.policy) {
-            // D44: cryptographic verification is retained, but Blue has NO
-            // update authority. Only the node's signed-release poller stages.
-            (Verdict::Verified, Some(p)) => println!(
-                "[BLUE VERIFIED; UPDATE RETIRED] node={} target_build_seq={} — use signed ring release",
-                p.node_id, p.target_build_seq
-            ),
-            (v, p) => eprintln!(
-                "[BLUE REJECTED] verdict={:?} node={} (dropped)",
-                v,
-                p.as_ref().map(|x| x.node_id.as_str()).unwrap_or("?")
-            ),
-        }
-        // Drop 1: ack on receipt (verify-only). Drop 2 will move the ack to
-        // post-apply so an un-applied policy is redelivered.
-        if let Err(e) = msg.ack().await {
-            eprintln!("[blue] ack failed: {e}");
-        }
-    }
-    println!("[blue] control membrane ended (reconnect)");
-}
-
-async fn broker_barrier(client: &Client, control: Option<&ControlConfig>) -> Result<(), String> {
+async fn broker_barrier(client: &Client) -> Result<(), String> {
     client.flush().await.map_err(|e| e.to_string())?;
     // async-nats 0.50 flush only drains its local socket buffer. The existing
     // Blue stream-info permission provides an ordered broker round trip on
     // THIS connection. The caller checks the connection generation: a new
     // socket cannot confirm messages from an old one. This confirms broker receipt,
     // not permanent lake custody (v5's separate contract).
-    let stream = control
-        .map(|c| c.stream.as_str())
-        .unwrap_or("CYBRRD_CONTROL");
+    let stream = "CYBRRD_CONTROL";
     async_nats::jetstream::new(client.clone())
         .get_stream(stream)
         .await
@@ -421,7 +291,6 @@ async fn pump(
     wake: &Notify,
     status: &NatsStatus,
     rotation: &mut watch::Receiver<u64>,
-    control: Option<&ControlConfig>,
 ) -> PumpExit {
     loop {
         if rotation.has_changed().unwrap_or(false) {
@@ -446,7 +315,7 @@ async fn pump(
                 _=rotation.changed()=>return PumpExit::Rotate,
                 _=wake.notified()=>{},
                 _=tokio::time::sleep(LIVENESS_PROBE_INTERVAL)=>{
-                    if !matches!(timeout(FLUSH_TIMEOUT,broker_barrier(client,control)).await,Ok(Ok(()))) {return PumpExit::Wedged;}
+                    if !matches!(timeout(FLUSH_TIMEOUT,broker_barrier(client)).await,Ok(Ok(()))) {return PumpExit::Wedged;}
                 }
             }
             continue;
@@ -459,7 +328,7 @@ async fn pump(
                     .await
                     .map_err(|e| e.to_string())?;
             }
-            broker_barrier(client, control).await
+            broker_barrier(client).await
         };
         let confirmed = tokio::select! {
             result=timeout(FLUSH_TIMEOUT,publish)=>match result {

@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Macawi LLC
+/.work/
+/Component/aviary/target/
+/Component/aviary/fuzz/corpus/
+__pycache__/

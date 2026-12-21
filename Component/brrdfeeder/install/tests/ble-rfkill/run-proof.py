@@ -16,13 +16,9 @@ temporary=tempfile.TemporaryDirectory(prefix='ble-proof-')
 out=Path(os.environ['D44_EVIDENCE_DIR']) if 'D44_EVIDENCE_DIR' in os.environ else (ROOT/'Component/brrdfeeder/install/tests/ble-rfkill/evidence' if '--record-evidence' in sys.argv else Path(temporary.name))
 out.mkdir(parents=True,exist_ok=True)
 receipt=dict(native_pi_runs=0,production_operations=0,result='PASS',commands=[],mutations=[])
-tests=['ble-rfkill/test-contract.py','pi-native-p0/test-ble.py','simple-uninstall/test-contract.py',
-       'simple-uninstall/test-behavior.py','pi-native-p0/test-contract.py',
-       'pi-native-p0/test-gps-diagnostics.py','pi-native-p0/test-gps-hotplug.py',
-       'gps-position/test-contract.py','install-log/test-contract.py','uninstall/test-contract.py',
-       'package-console/test-package.py']
+tests=['ble-rfkill/test-contract.py','pi-native-p0/test-ble.py','pi-native-p0/test-gps-diagnostics.py','pi-native-p0/test-gps-hotplug.py','gps-position/test-contract.py']
 commands=[[sys.executable,'Component/brrdfeeder/install/tests/'+name] for name in tests]
-commands += [['bash','-n','Component/brrdfeeder/install/'+name] for name in ['brrdfeeder-install.sh','uninstall.sh']]
+commands += [['bash','-n','Component/brrdfeeder/install/'+name] for name in ['brrdfeeder-install.sh']]
 for i,command in enumerate(commands):
     result=subprocess.run(command,cwd=ROOT,env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1'),
                           text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=180)
@@ -51,7 +47,7 @@ for name,old,new,test in cases:
         (out/(name+'.txt')).write_text(result.stdout)
         print(name,'CAUGHT' if caught else 'MISSED',flush=True)
         if not caught: receipt['result']='FAIL'
-paths=['Component/brrdfeeder/install/'+name for name in ['brrdfeeder-install.sh','bluetooth-state.py','uninstall.sh']]
+paths=['Component/brrdfeeder/install/'+name for name in ['brrdfeeder-install.sh','bluetooth-state.py']]
 paths += ['Component/aviary/engine/src/'+name for name in ['node_config.rs','rid_ble.rs','rfkill.rs']]
 receipt['sources']={name:hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths}
 (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')

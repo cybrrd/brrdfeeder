@@ -11,13 +11,13 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[5]
-SOURCE = (ROOT/'Component/brrdfeeder/install/brrdfeeder-install.sh').read_text()
+SOURCE = (ROOT/'Component/aviary/deploy/quadlet/brrdfeeder-engine.container').read_text()
 
 
 class Container(unittest.TestCase):
     def test_missing_gps_does_not_prevent_container_start(self):
         image = os.environ['TEST_OS_IMAGE']
-        mapping = re.search(r'^AddDevice=(.*):/dev/\$\{GPS_SYMLINK\}:rw$', SOURCE, re.M)[1]
+        mapping = re.search(r'^AddDevice=(.*):/dev/cybrrd_gps:rw$', SOURCE, re.M)[1]
         with tempfile.TemporaryDirectory(prefix='gps-container-') as folder:
             # The production absent-device mapping must be a stable harmless
             # character device, not a symlink to a disappearing USB endpoint.

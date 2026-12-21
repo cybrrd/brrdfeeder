@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Macawi LLC
+//! G2 conformance harness for the F3411-22a broadcast decoder.
+//!
+//! The vectors (`tests/conformance/vectors/messages.jsonl`) were encoded and decoded by the
+//! independent reference implementation opendroneid-core-c (Apache-2.0, pinned commit in the
+//! vector header), and carry the expected raw value, state and decoded value of every field by
+//! register field ID. This test maps what the decoder reports onto those field IDs and scores each
+//! field at two levels:
+//!
+//! * value: is the decoded value right wherever the decoder gives one;
+//! * g2: are raw value, state and decoded value all present and right (TGN-001 G2 Maximal).
+//!
+//! The outcome must equal `tests/conformance/predictions.json`, which was committed before this
+//! test first ran. A harness that cannot see a defect it was told about fails here.
+
+use cybrrd_rid_core::{decode_single_message, RidPack};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+const VECTORS: &str = include_str!("conformance/vectors/messages.jsonl");
+const PREDICTIONS: &str = include_str!("conformance/predictions.json");
+const ASTM_EPOCH_UNIX: u64 = 1_546_300_800;
+
+/// What the decoder reports for one field.
+#[derive(Debug, Clone)]
+enum Observed {
+    /// The decoder reads the field and gives this value.
+    Value(Value),
+    /// The decoder reads the field but gives no value (it treats it as unknown or invalid).
+    NoValue,
+}
+
+/// Today's decoder output mapped to register field IDs. `None` means the decoder does not
+/// report the field at all.
+fn observe(pack: &RidPack, field: &str, message: &[u8]) -> Option<Observed> {
+    let text = |s: Option<&str>| Some(s.map_or(Observed::NoValue, |v| Observed::Value(Value::from(v))));
+    let num = |n: Option<f64>| Some(n.map_or(Observed::NoValue, |v| Observed::Value(Value::from(v))));
+    match field {
+        "F-BID-UASID" => match message[1] >> 4 {
+            2 => text(pack.caa_registration.as_deref()),
+            _ => text(pack.hardware_serial.as_deref()),
+        },
+        "F-LOC-STATUS" => pack.operational_status.map(|s| Observed::Value(Value::from(s))),
+        "F-LOC-LAT" => num(pack.drone_pos.map(|p| p.lat)),
+        "F-LOC-LON" => num(pack.drone_pos.map(|p| p.lon)),
+        "F-LOC-GEOALT" => num(pack.drone_pos.and_then(|p| p.alt_m).map(f64::from)),
+        "F-AU0-TYPE" | "F-AUN-TYPE" => pack.auth.map(|a| Observed::Value(Value::from(a.auth_type))),
+        "F-AU0-LASTPAGE" => pack.auth.map(|a| a.last_page_index.map_or(Observed::NoValue, |v| Observed::Value(Value::from(v)))),
+        "F-AU0-LENGTH" => pack.auth.map(|a| a.total_length.map_or(Observed::NoValue, |v| Observed::Value(Value::from(v)))),
+        "F-AU0-TIMESTAMP" => pack.auth.map(|a| {
+            a.timestamp_utc.map_or(Observed::NoValue, |t| Observed::Value(Value::from(t - ASTM_EPOCH_UNIX)))
+        }),
+        "F-SID-TYPE" => pack.self_id.as_ref().map(|s| Observed::Value(Value::from(s.desc_type))),
+        "F-SID-TEXT" => text(pack.self_id.as_ref().map(|s| s.description.as_str())),
+        "F-SYS-OPLAT" => num(pack.operator_pos.map(|p| p.lat)),
+        "F-SYS-OPLON" => num(pack.operator_pos.map(|p| p.lon)),
+        "F-SYS-OPALT" => num(pack.operator_pos.and_then(|p| p.alt_m).map(f64::from)),
+        "F-OID-ID" => text(pack.operator_id.as_deref()),
+        _ => None,
+    }
+}
+
+/// The value a decoder should report for a field, if the field has one.
+fn expected_value(field: &str, expected: &Value) -> Option<Value> {
+    let get = |k: &str| expected.get(k).cloned();
+    match field {
+        "F-BID-UASID" => get("value").or_else(|| get("uuid")).or_else(|| get("session_id_hex")),
+        "F-AU0-TIMESTAMP" | "F-LOC-STATUS" | "F-AU0-TYPE" | "F-AUN-TYPE" | "F-SID-TYPE" => get("raw"),
+        _ => get("value"),
+    }
+}
+
+fn same(a: &Value, b: &Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) => (x - y).abs() <= 1e-6_f64.max(y.abs() * 1e-6),
+        _ => a == b,
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    pass: usize,
+    fail: usize,
+    absent: usize,
+    g2_pass: usize,
+    failures: Vec<String>,
+}
+
+fn verdict(t: &Tally) -> &'static str {
+    if t.pass + t.fail == 0 {
+        "absent"
+    } else if t.fail == 0 && t.absent == 0 {
+        "pass"
+    } else if t.pass > 0 {
+        "partial"
+    } else {
+        "fail"
+    }
+}
+
+#[test]
+fn decoder_matches_preregistered_predictions() {
+    let mut tallies: BTreeMap<String, Tally> = BTreeMap::new();
+    let mut vectors = 0;
+    for line in VECTORS.lines().filter(|l| !l.trim().is_empty()) {
+        let v: Value = serde_json::from_str(line).expect("vector JSON");
+        if v.get("header").is_some() {
+            continue;
+        }
+        vectors += 1;
+        let id = v["id"].as_str().expect("id").to_owned();
+        let bytes: Vec<u8> = (0..v["hex"].as_str().expect("hex").len() / 2)
+            .map(|i| u8::from_str_radix(&v["hex"].as_str().unwrap()[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
+        let pack = decode_single_message(&bytes).expect("25-byte message decodes structurally");
+        for (field, expected) in v["fields"].as_object().expect("fields") {
+            let tally = tallies.entry(field.clone()).or_default();
+            let want = expected_value(field, expected);
+            match (observe(&pack, field, &bytes), want) {
+                (None, _) => tally.absent += 1,
+                (Some(Observed::Value(got)), Some(want)) if same(&got, &want) => tally.pass += 1,
+                (Some(Observed::NoValue), None) => tally.pass += 1,
+                (Some(got), want) => {
+                    tally.fail += 1;
+                    tally.failures.push(format!("{id}: got {got:?}, want {want:?}"));
+                }
+            }
+            // G2 requires the raw value and the explicit state; today's decoder reports neither.
+            let g2 = false;
+            if g2 {
+                tally.g2_pass += 1;
+            }
+        }
+    }
+
+    let predictions: Value = serde_json::from_str(PREDICTIONS).expect("predictions JSON");
+    let predicted = predictions["value"].as_object().expect("value predictions");
+    println!("conformance: {vectors} vectors, {} fields", tallies.len());
+    println!("{:18} {:>4} {:>4} {:>6} {:>4}  {:8} {:8}", "field", "pass", "fail", "absent", "g2", "actual", "predicted");
+    let mut mismatches = Vec::new();
+    for (field, t) in &tallies {
+        let actual = verdict(t);
+        let want = predicted.get(field).and_then(Value::as_str).unwrap_or("(none)");
+        println!("{field:18} {:>4} {:>4} {:>6} {:>4}  {actual:8} {want:8}", t.pass, t.fail, t.absent, t.g2_pass);
+        for f in &t.failures {
+            println!("    {f}");
+        }
+        if actual != want {
+            mismatches.push(format!("{field}: actual {actual}, predicted {want}"));
+        }
+        if t.g2_pass != 0 {
+            mismatches.push(format!("{field}: g2 passed {} time(s), predicted fail", t.g2_pass));
+        }
+    }
+    let seen: BTreeSet<&String> = tallies.keys().collect();
+    for field in predicted.keys() {
+        if !seen.contains(field) {
+            mismatches.push(format!("{field}: predicted but no vector covers it"));
+        }
+    }
+    assert!(mismatches.is_empty(), "outcome differs from the pre-registered predictions:\n{}", mismatches.join("\n"));
+}

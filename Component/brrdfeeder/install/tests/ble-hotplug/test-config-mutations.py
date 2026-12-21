@@ -24,7 +24,9 @@ with tempfile.TemporaryDirectory(prefix='ble-config-mutants-') as tmp:
     out = Path(os.environ.get('D44_EVIDENCE_DIR', str(root/'evidence')))
     out.mkdir(parents=True,exist_ok=True)
     env = dict(os.environ)
-    env.setdefault('CARGO_TARGET_DIR',str(ROOT/'Component/aviary/target'))
+    # Tests embed CARGO_MANIFEST_DIR. Never reuse a temporary checkout's binaries in the live workspace.
+    target = Path(env.get('CARGO_TARGET_DIR', ROOT/'Component/aviary/target')).resolve()
+    env['CARGO_TARGET_DIR'] = str(target / 'mutants-ble')
     command = ['cargo','test','--offline','--locked','-p','engine','hotplug_','--','--nocapture']
     def run(label):
         result = subprocess.run(command,cwd=root/'Component/aviary',env=env,

@@ -43,7 +43,9 @@ with tempfile.TemporaryDirectory(prefix='wifi-identity-mutants-') as temp:
     # time. Preserve that dependency in the isolated source fixture as well.
     shutil.copytree(INSTALL, temp/'Component/brrdfeeder/install', ignore=shutil.ignore_patterns('__pycache__'))
     shutil.copytree(INSTALL.parent/'release', temp/'Component/brrdfeeder/release')
-    env['CARGO_TARGET_DIR'] = str(Path(env.get('CARGO_TARGET_DIR', AVIARY/'target')).resolve())
+    # Tests embed CARGO_MANIFEST_DIR. Never reuse a temporary checkout's binaries in the live workspace.
+    target = Path(env.get('CARGO_TARGET_DIR', AVIARY/'target')).resolve()
+    env['CARGO_TARGET_DIR'] = str(target / 'mutants-wifi')
     command = ['cargo', 'test', '--offline', '--locked', '-p', 'engine', 'wifi_', '--', '--nocapture']
     record('rust-baseline', command, copied)
     path = copied/'engine/src/capture_identity.rs'

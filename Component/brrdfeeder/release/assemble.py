@@ -20,9 +20,9 @@ INSTALLER = "brrdfeeder-install.sh"
 PACKAGE = f"brrdhostutils_{VERSION}_arm64.deb"
 
 
-def runtime(target):
+def runtime_files():
     deploy = AVIARY / "deploy"
-    files = [AVIARY / "config.yaml", COMPONENT / "brrdhouse/deploy/brrdhouse.container",
+    return [AVIARY / "config.yaml", COMPONENT / "brrdhouse/deploy/brrdhouse.container",
              deploy / "udev/99-cybrrd-brrdfeeder.rules",
              deploy / "bootstrap/brrdfeeder-image-identity.sh",
              deploy / "memory/host-memory.py", deploy / "memory/memory-controller.py",
@@ -31,8 +31,11 @@ def runtime(target):
              *(INSTALL / name for name in ("provision.sh", "activate.sh", "gps-runtime.py",
                                             "bluetooth-state.py", "brrdfeeder-update.service",
                                             "brrdfeeder-update.timer"))]
+
+
+def runtime(target):
     with tarfile.open(target, "w") as archive:
-        for path in files:
+        for path in runtime_files():
             item = archive.gettarinfo(str(path), path.name)
             item.uid = item.gid = item.mtime = 0
             item.uname = item.gname = "root"

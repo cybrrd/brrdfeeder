@@ -6,29 +6,11 @@
 **Roster:** design/cybrrd-component-roster.md · **The product is called BRRDfeeder** (R8) — its public cut lives at `Component/brrdfeeder/`
 # aviary
 
-## Fleet installer refresh
+## Installation
 
-Node/account labels below are illustrative; field-evidence labels are anonymized.
-
-The [bootstrap procedure](deploy/bootstrap/README.md) refreshes an existing
-rootful Quadlet while preserving its image. Pass each node's config explicitly:
-test-node-3 `/etc/brrdfeeder/config.yaml`, test-node-1
-`/home/operator/brrdfeeder/config.yaml`, test-node-2 `/home/operator/config.yaml`.
-After authorized kit scp/extraction, run `--config <path> --verify`, then
-`--dry-run`, review the diff, and apply. Apply records
-`/var/lib/brrdfeeder-deploy/<ts>/installer/` and exits 3 (restart required)
-unless `--restart-engine` is supplied. Require engine active, fresh
-`nats] connected`, and this node's heartbeat within 180 seconds; otherwise use
-the receipt's `ROLLBACK.sh` and repeat the health gate. Bare-metal user-service
-installation is deprecated; image swaps remain separate `roll-engine.sh` work.
-
-**The consolidated cyBRRD sensor lineage — one codebase, four profiles.**
-
-`flock` enrolls the birds. **aviary defines them.**
-
-> This repository is **private**. It holds all profiles, including the commercial ones.
-> The open-source edition is a *cut* of this repository, published outward.
-> See [ADR 0001](docs/decisions/0001-consolidated-lineage.md) §4 — the direction is one-way.
+Use the [0.95.0 installer](../brrdfeeder/install/README.md). The engine
+runs locally by default. The host updater verifies and loads the two Podman
+images and host package from the same signed release.
 
 ## What this is
 

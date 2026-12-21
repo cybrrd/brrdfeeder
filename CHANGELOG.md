@@ -2,7 +2,14 @@
 <!-- SPDX-FileCopyrightText: 2026 Macawi LLC -->
 # Changelog
 
-## 0.9.1 — Unreleased candidate
+## 0.95.0
+
+- Start locally with an installation identity. GPS and enrollment are required for federated upload.
+- Verify one release manifest for both Podman images, the runtime, the installer and the host package including its catalogue.
+- Switch between side-by-side versions with health checks and automatic rollback. The daily update follows `latest` or `stable`.
+- Install on a fresh 64-bit Trixie system. Migration of 0.9.x hosts is separate.
+
+## 0.9.1
 
 - Admit Bluetooth 0bda:876e/0bda:8771/0bda:a728; report observed long-range capability and retain legacy capture after extended-scan refusal. Add cumulative Bluetooth decoder/drop diagnostics to operational reports. 8771 native proof remains pending.
 

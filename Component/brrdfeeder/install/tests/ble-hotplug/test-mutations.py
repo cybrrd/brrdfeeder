@@ -10,13 +10,9 @@ import sys
 import tempfile
 ROOT=Path(__file__).resolve().parents[5]
 paths=['Component/brrdfeeder/install/tests/ble-hotplug/test-contract.py','Component/brrdfeeder/install/tests/pi-native-p0/test-ble.py','Component/brrdfeeder/install/tests/runtime_fixture.py','Component/brrdfeeder/install/install-log.py','Component/brrdfeeder/release/assemble.py','Component/aviary/engine/src/rid_ble.rs','Component/aviary/engine/Cargo.toml']
-import sys as _sys
-_sys.path.insert(0,str(ROOT/'Component/brrdfeeder/install/tests'))
-from runtime_fixture import runtime
-for name in runtime():
-    matches=[p for p in (ROOT/'Component').glob('**/'+name) if 'target' not in p.parts]
-    assert len(matches)==1,(name,matches)
-    paths.append(str(matches[0].relative_to(ROOT)))
+sys.path.insert(0,str(ROOT/'Component/brrdfeeder/release'))
+import assemble
+paths.extend(str(p.relative_to(ROOT)) for p in assemble.runtime_files())
 mutants=[
     ('drop-a728','Component/brrdfeeder/install/bluetooth-state.py',"SUPPORTED = ('0bda:876e', '0bda:8771', '0bda:a728')","SUPPORTED = ('0bda:876e', '0bda:8771')"),
     ('drop-8771','Component/brrdfeeder/install/bluetooth-state.py',"SUPPORTED = ('0bda:876e', '0bda:8771', '0bda:a728')","SUPPORTED = ('0bda:876e', '0bda:a728')"),

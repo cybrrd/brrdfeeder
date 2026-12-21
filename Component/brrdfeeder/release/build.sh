@@ -8,8 +8,14 @@ key=$(realpath "$1")
 out=$(realpath -m "$2")
 cd "$(git rev-parse --show-toplevel)"
 version=$(python3 -c 'import tomllib; print(tomllib.load(open("Component/aviary/engine/Cargo.toml","rb"))["package"]["version"])')
-inputs=$(mktemp -d)
-trap 'rm -rf -- "$inputs"' EXIT
+# The isolated Podman graph can exceed a Pi or workstation's tmpfs.
+inputs=$(mktemp -d "$(dirname "$out")/.brrd-build.XXXXXXXX")
+cleanup() {
+    # Container layers include subordinate IDs. Remove their contents in
+    # the matching namespace, then the remaining empty host directories.
+    podman unshare rm -rf -- "$inputs" 2>/dev/null || rm -rf -- "$inputs"
+}
+trap cleanup EXIT
 bash Component/aviary/tools/build-arm64.sh "$version" "$inputs"
 mv "$inputs/brrdfeeder-engine-$version.tar" "$inputs/brrdfeeder-engine.oci.tar"
 sh Component/brrdhouse/build.sh arm64 "$inputs/brrdhouse.oci.tar"

@@ -35,7 +35,7 @@ Publish from the signed directory with the release tag at the built commit.
 Use a new version for changed bytes. Keep all assets for each release.
 
 ```sh
-gh release create v0.95.0 --repo cybrrd/brrdfeeder --verify-tag --latest --generate-notes manifest.json manifest.sig brrdfeeder-install.sh runtime.tar *.oci.tar brrdhostutils_0.95.0_arm64.deb
+gh release create v0.95.1 --repo cybrrd/brrdfeeder --verify-tag --latest --generate-notes manifest.json manifest.sig brrdfeeder-install.sh runtime.tar *.oci.tar brrdhostutils_0.95.1_arm64.deb
 ```
 
 To promote a release, copy its original manifest and signature to the

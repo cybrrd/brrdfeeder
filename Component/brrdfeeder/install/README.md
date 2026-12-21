@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- SPDX-FileCopyrightText: 2026 Macawi LLC -->
-# Install BRRDfeeder 0.95.0
+# Install BRRDfeeder 0.95.1
 
 Use a fresh 64-bit Raspberry Pi OS Trixie or Debian 13 host with systemd,
 Python 3, OpenSSL 3 and CA certificates. Connect a dedicated monitor-capable
@@ -13,9 +13,9 @@ an independently trusted copy of the release digest before running as root.
 The public key is part of that installer. The source template has no key.
 
 ```sh
-curl -fLO https://github.com/cybrrd/brrdfeeder/releases/download/v0.95.0/brrdfeeder-install.sh
+curl -fLO https://github.com/cybrrd/brrdfeeder/releases/download/v0.95.1/brrdfeeder-install.sh
 sha256sum brrdfeeder-install.sh
-sudo bash ./brrdfeeder-install.sh --to 0.95.0
+sudo bash ./brrdfeeder-install.sh --to 0.95.1
 sudo brrdfeeder check
 brrdfeeder --version
 ```
@@ -24,7 +24,7 @@ For a pre-publication or offline install, put all seven assets from the
 same signed release in a trusted directory and run from that directory.
 
 ```sh
-sudo bash ./brrdfeeder-install.sh --from "$PWD" --to 0.95.0
+sudo bash ./brrdfeeder-install.sh --from "$PWD" --to 0.95.1
 sudo brrdfeeder check
 ```
 
@@ -57,7 +57,7 @@ Restart `brrdfeeder-engine.service` after editing the engine configuration.
 sudo brrdfeeder update
 sudo brrdfeeder update --channel stable
 sudo brrdfeeder update --channel latest
-sudo brrdfeeder update --to 0.95.0
+sudo brrdfeeder update --to 0.95.1
 ```
 
 The default is `latest`. A channel change persists after a successful check.

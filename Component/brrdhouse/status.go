@@ -15,10 +15,13 @@ import (
 // heartbeat to a template. Identity, position, account and diagnostic fields
 // intentionally have no destination here. Strings remain untrusted text.
 type status struct {
-	Schema    int       `json:"schema_version"`
-	WrittenAt time.Time `json:"written_at"`
-	Interval  uint64    `json:"status_interval_secs"`
+	Activity  *activityReport `json:"activity,omitempty"`
+	Schema    int             `json:"schema_version"`
+	WrittenAt time.Time       `json:"written_at"`
+	Interval  uint64          `json:"status_interval_secs"`
 	Heartbeat struct {
+		Uptime         *uint64       `json:"uptime_seconds"`
+		Channel        string        `json:"channel"`
 		Memory         *memoryStatus `json:"memory"`
 		ProductVersion string        `json:"product_version"`
 		Revision       string        `json:"engine_version"`
@@ -78,6 +81,8 @@ type memoryStatus struct {
 
 type repair struct{ Problem, Action string }
 type view struct {
+	Activity                             activityView
+	Channel, Update, Uptime              string
 	Memory                               *memoryStatus
 	Live                                 bool
 	Reason                               string
@@ -136,7 +141,7 @@ func readStatusWithMemory(path string, now time.Time, hostMemory *memoryStatus) 
 		v.Reason = "The engine status file is invalid or uses an unsupported format."
 		return offline(v)
 	}
-	if s.WrittenAt.After(now) || (s.Heartbeat.ClockTrusted != nil && !*s.Heartbeat.ClockTrusted) {
+	if s.WrittenAt.After(now) || (s.Heartbeat.ClockTrusted != nil && !*s.Heartbeat.ClockTrusted && !s.recentLocalSample()) {
 		v.Reason = "The engine clock cannot establish a trustworthy status time."
 		if s.Inventory.GPS != nil && s.Inventory.GPS.State == "failed" {
 			v.Reason += " The last engine report says position preserved, GPS not live. Current report freshness is unverified."

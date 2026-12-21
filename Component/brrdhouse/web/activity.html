@@ -1,0 +1,28 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Macawi LLC -->
+{{define "activity"}}
+<section class="overview" aria-label="Sensor overview">
+<div><span>Detections · last hour</span><strong data-count="hour">{{.Activity.Hour}}</strong></div>
+<div><span>Aircraft IDs · today</span><strong data-count="today">{{.Activity.Today}}</strong></div>
+<div><span>Engine uptime</span><strong>{{.Uptime}}</strong></div>
+<div><span>Channel · {{.Channel}}</span><strong>{{if .Status.Heartbeat.ProductVersion}}{{.Status.Heartbeat.ProductVersion}}{{else}}Unknown{{end}}</strong><small>Update · <b data-update>{{.Update}}</b></small></div>
+</section>
+<section class="activity" aria-labelledby="rid-title">
+<div class="activity-title"><h2 id="rid-title">Remote ID detections</h2><span class="muted">Newest first · UTC</span></div>
+{{if not .Activity.Known}}
+<p class="empty">Activity unknown. Waiting for a current detection report.</p>
+{{else if .Activity.Rows}}
+<div class="detections">
+<div class="columns" aria-hidden="true"><span>Heard</span><span>Aircraft ID</span><span>Radio</span><span>Signal</span></div>
+{{range .Activity.Rows}}
+<details id="rid-{{.Sequence}}-{{.Heard | urlquery}}">
+<summary><span class="when">{{.Heard}}</span><b><bdi>{{.ID}}</bdi></b><span>{{.Radio}}</span><span class="signal">{{.Signal}}</span></summary>
+<div class="fields"><div><span>First heard</span> {{.First}} UTC</div><div><span>Last heard</span> {{.Last}} UTC</div>
+<pre dir="ltr" aria-label="All decoded fields">{{.Decoded}}</pre></div>
+</details>
+{{end}}
+</div>
+{{else}}<p class="empty">No Remote ID detections yet</p>{{end}}
+<p class="muted">Up to 32 recent broadcasts. Expand a row for all decoded fields. Counts start when the engine starts. Aircraft IDs and first and last times reset at midnight UTC. Unidentified broadcasts count as detections only.</p>
+</section>
+{{end}}

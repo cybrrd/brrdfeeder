@@ -78,6 +78,15 @@ func (v *view) rateGPS(p gpsPolicy) {
 		}
 		hdop = g.HDOP
 	}
+	if v.Status.Links.NATS == "disabled" && !fix {
+		v.GPSRating = "None"
+		if g := v.Status.Inventory.GPS; g != nil && g.Quality != nil {
+			v.GPSRating = "No fix"
+		}
+		v.GPSActivity = "GPS is optional. Local capture works without a fix."
+		v.GPSPlacement = ""
+		return
+	}
 	v.GPSRating = p.rate(fix, sats, hdop)
 	v.GPSActivity = "The engine is running on saved position; position preserved, GPS not live."
 	if fix {

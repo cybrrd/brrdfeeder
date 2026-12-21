@@ -86,7 +86,7 @@ fn host(raw: &str, boot: &str, now: u64) -> Option<Memory> {
     Some(snapshot.memory)
 }
 
-fn boottime() -> Option<u64> {
+pub(crate) fn boottime() -> Option<u64> {
     let mut time = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,

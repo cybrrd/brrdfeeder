@@ -384,6 +384,7 @@ pub async fn start_capture_loop(
                     hunter: inner_hunter,
                     lock_on_duration_ms,
                     gps: inner_gps,
+                    frames: Arc::clone(&inner_liveness.frames),
                     observation_store: inner_observation_store,
                 },
                 dedup_window_ms,
@@ -506,6 +507,7 @@ pub struct ForwardContext {
     pub hunter: Option<Arc<HunterState>>,
     pub lock_on_duration_ms: u64,
     pub gps: Arc<ArcSwap<Option<GpsFix>>>,
+    pub frames: Arc<crate::status::FrameActivity>,
     pub observation_store: Option<Arc<crate::tick_publisher::ObservationStore>>,
 }
 
@@ -617,6 +619,10 @@ impl PostParse {
                 );
             }
         }
+
+        // Count every decoded local observation, including broadcasts the
+        // upload path coalesces or drops when its queue is full.
+        self.context.frames.rid.record(&data);
 
         // Dedup gate (Wave 6.0b): suppress duplicates within window.
         if !self.dedup.should_emit_observation(&data) {
@@ -801,6 +807,7 @@ mod tests {
                 hunter: None,
                 lock_on_duration_ms: 0,
                 gps: Arc::new(ArcSwap::from_pointee(None)),
+                frames: Arc::default(),
                 observation_store: Some(Arc::clone(&store)),
             },
             1000,
@@ -842,6 +849,7 @@ mod tests {
                     hunter: Some(Arc::clone(&hunter)),
                     lock_on_duration_ms: 2000,
                     gps: Arc::new(ArcSwap::from_pointee(Some(gps.clone()))),
+                    frames: Arc::default(),
                     observation_store: Some(Arc::clone(&store)),
                 },
                 1000,
@@ -863,6 +871,9 @@ mod tests {
             data.drone_id = "THIRD".into();
             assert!(pipe.forward(data.clone())); // store tap survives full backhaul
             assert_eq!(counters.buffer_full.load(Ordering::Relaxed), 1);
+            let activity = pipe.context.frames.rid.snapshot();
+            assert_eq!(activity.detections_last_hour, 4);
+            assert_eq!(activity.recent.len(), 4);
             let gaps = counters.loss.lock().unwrap().gaps();
             assert_eq!(gaps.len(), 1);
             assert_eq!(
@@ -910,6 +921,7 @@ mod tests {
                 hunter: None,
                 lock_on_duration_ms: 0,
                 gps: Arc::new(ArcSwap::from_pointee(None)),
+                frames: Arc::default(),
                 observation_store: Some(Arc::clone(&store)),
             },
             1000,
@@ -979,6 +991,7 @@ mod tests {
                 hunter: None,
                 lock_on_duration_ms: 0,
                 gps: Arc::new(ArcSwap::from_pointee(None)),
+                frames: Arc::default(),
                 observation_store: None,
             },
             1000,

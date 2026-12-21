@@ -6,6 +6,35 @@ The read-only HTTP console uses embedded assets. It reads public status
 and host memory reports without broker access. Local mode shows cloud
 upload as off and does not request repairs for an optional GPS.
 
+## Sensor activity
+
+The home page lists the 32 most recent Remote ID broadcasts decoded by
+this receiver, newest first. Expand a row to see the full decoded data,
+including all transmitted identifiers and positions the decoder reports.
+Only give trusted viewers access. There is no login. The console uses local
+htmx and server-sent events and keeps the existing loopback listener.
+
+The engine adds an `activity` section to its atomic local `status.json`.
+It records each decoded Wi-Fi beacon, Wi-Fi NAN or Bluetooth observation
+before upload deduplication. The radio packet counter remains separate.
+The rolling hour uses elapsed seconds. First and last reception for each
+aircraft ID and the distinct ID count use the sensor's UTC day. All counters
+start at engine startup. Aircraft without an ID are counted as detections
+only, with individual reception times. Above 8,192 distinct IDs in one day
+the distinct count becomes unknown. Additional IDs use individual times.
+The engine keeps no separate activity archive.
+
+In local mode without GPS time confirmation, the console also checks
+elapsed time since boot against the status freshness limit. UTC labels
+use the sensor clock. A missing or stale report cannot establish zero
+detections. A fresh report with no activity section also shows unknown.
+
+The updater writes a small `update.json` next to the status file with the
+channel, verified release version and check time. A newer verified target
+shows as pending, including after a rollback. A failed check, no channel
+check yet or a check older than 36 hours leaves update availability unknown.
+The console never initiates a check or an update.
+
 ## Installation
 
 The [BRRDfeeder installer](../brrdfeeder/install/README.md) ships the console

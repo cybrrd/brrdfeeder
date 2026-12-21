@@ -2,6 +2,12 @@
 <!-- SPDX-FileCopyrightText: 2026 Macawi LLC -->
 # Changelog
 
+## 0.95.1
+
+- Show the sensor's last 32 Remote ID detections with full decoded fields, radio, signal and reception times.
+- Report hourly detections and distinct aircraft IDs today alongside engine uptime, adapter status, optional GPS and update status.
+- Keep activity local. No enrollment, additional service or external web assets are required.
+
 ## 0.95.0
 
 - Start locally with an installation identity. GPS and enrollment are required for federated upload.

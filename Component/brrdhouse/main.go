@@ -146,7 +146,9 @@ func (c *console) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *console) snapshot() view {
-	v := readStatus(c.path, c.now())
+	now := c.now()
+	v := readStatus(c.path, now)
+	v.localDetails(c.path, now)
 	v.rateGPS(c.gps)
 	return v
 }
@@ -194,7 +196,7 @@ func (c *console) events(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-const productVersion = "0.95.0"
+const productVersion = "0.95.1"
 
 func main() {
 	version := flag.Bool("version", false, "print product version")

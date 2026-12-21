@@ -157,8 +157,9 @@ func TestRenderedProofs(t *testing.T) {
 				if strings.Contains(body, "<script>alert") || strings.Contains(body, "<img src=x") || strings.Contains(body, attack) {
 					t.Fatal("active LAN markup leaked")
 				}
-				if n := strings.Count(body, html.EscapeString(attack)); n != 12 {
-					t.Fatalf("expected all 12 displayed hostile strings escaped, got %d", n)
+				// Product version appears in the overview and the software details.
+				if n := strings.Count(body, html.EscapeString(attack)); n != 13 {
+					t.Fatalf("expected all 13 displayed hostile strings escaped, got %d", n)
 				}
 				if _, err := os.Stat("/tmp/D43-SHOULD-NOT-EXIST"); !os.IsNotExist(err) {
 					t.Fatal("shell marker exists")

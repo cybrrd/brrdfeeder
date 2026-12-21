@@ -8,7 +8,7 @@
 
 ## Installation
 
-Use the [0.95.0 installer](../brrdfeeder/install/README.md). The engine
+Use the [0.95.1 installer](../brrdfeeder/install/README.md). The engine
 runs locally by default. The host updater verifies and loads the two Podman
 images and host package from the same signed release.
 

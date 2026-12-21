@@ -5,6 +5,7 @@
 // engine. Tests are exempt. Use ? / match / graceful logging instead.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+mod activity;
 mod audit;
 mod backhaul;
 // Historical policy vectors remain regression fixtures only.
@@ -658,6 +659,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 hunter: capture_hunter_state.clone(),
                 lock_on_duration_ms,
                 gps: Arc::clone(&gps_latest),
+                frames: Arc::clone(&liveness.frames),
                 observation_store: observation_store.clone(),
             },
             dedup_window_ms,

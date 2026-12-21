@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "brrd-config"
-version = "0.95.0"
+version = "0.95.1"
 dependencies = [
  "brrd-core",
  "crossterm",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "brrd-core"
-version = "0.95.0"
+version = "0.95.1"
 dependencies = [
  "hex",
  "rusqlite",
@@ -174,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "brrd-hostd"
-version = "0.95.0"
+version = "0.95.1"
 dependencies = [
  "brrd-core",
  "rusqlite",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "brrdctl"
-version = "0.95.0"
+version = "0.95.1"
 dependencies = [
  "brrd-config",
  "brrd-core",

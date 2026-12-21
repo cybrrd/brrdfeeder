@@ -33,7 +33,7 @@ import tempfile
 import time
 import urllib.request
 
-VERSION = "0.95.0"
+VERSION = "0.95.1"
 PUBLIC_KEY = "@RELEASE_PUBLIC_KEY@"
 RELEASES = "https://github.com/cybrrd/brrdfeeder/releases"
 ROOT = Path("/opt/brrdfeeder")
@@ -172,7 +172,18 @@ def prune(versions, keep):
         shutil.rmtree(old)
 
 
-def install(channel, source=None, requested=None, interface=None):
+def report_check(channel, available):
+    # Public display only. The updater never reads this file or trusts the
+    # status directory for policy. Display failures must not block rollback.
+    try:
+        atomic(STATUS.with_name("update.json"), json.dumps({
+            "channel": channel, "available": available, "checked": int(time.time())
+        }) + "\n")
+    except OSError:
+        print("Update check status unavailable", file=sys.stderr)
+
+
+def install(channel, source=None, requested=None, interface=None, previous_channel=None):
     versions = ROOT / "versions"
     current = ROOT / "current"
     previous = current.resolve(strict=True) if current.is_symlink() else None
@@ -182,13 +193,23 @@ def install(channel, source=None, requested=None, interface=None):
              "latest/download" if channel == "latest" else "download/stable")
     with tempfile.TemporaryDirectory(prefix="brrdfeeder-") as tmp:
         metadata = Path(tmp)
-        release, files = manifest(source or RELEASES + "/" + route, metadata)
+        # A pinned/offline release cannot establish the current channel head.
+        check = previous and not source and not requested and previous_channel == channel
+        try:
+            release, files = manifest(source or RELEASES + "/" + route, metadata)
+        except Exception:
+            if check:
+                report_check(channel, None)
+            raise
+        if check:
+            # Expose the verified target during download and after a rollback.
+            report_check(channel, release)
         if requested and requested != release:
             raise ValueError("requested version does not match manifest")
         if previous and (release == previous.name or
                          (not requested and version(release) < version(previous.name))):
             print("Keeping BRRDfeeder " + previous.name)
-            return
+            return release
         versions.mkdir(parents=True, exist_ok=True)
         candidate = versions / release
         with tempfile.TemporaryDirectory(dir=versions) as stage:
@@ -207,7 +228,7 @@ def install(channel, source=None, requested=None, interface=None):
     except BaseException:
         if previous:
             print("Restoring BRRDfeeder " + previous.name, file=sys.stderr)
-            activate(previous, channel)
+            activate(previous, previous_channel or channel)
         else:
             current.unlink(missing_ok=True)
             subprocess.run(["systemctl", "stop", *SERVICES], check=False)
@@ -215,6 +236,7 @@ def install(channel, source=None, requested=None, interface=None):
     os.utime(candidate)
     prune(versions, {candidate, previous} - {None})
     print("Running BRRDfeeder " + release)
+    return release
 
 
 def main(program, argv):
@@ -248,11 +270,14 @@ def main(program, argv):
             parser.error("invalid updates.json")
         if args.daily and not cfg["daily"]:
             return
+        previous_channel = cfg["channel"]
         if args.channel:
             cfg["channel"] = args.channel
-        install(cfg["channel"], args.source, args.to, args.interface)
+        target = install(cfg["channel"], args.source, args.to, args.interface, previous_channel)
         if args.channel or not settings.exists():
             atomic(settings, json.dumps(cfg, indent=2) + "\n")
+            # A failed switch must leave the previous channel on display.
+            report_check(cfg["channel"], None if args.source or args.to else target)
 
 
 def version_arg(value):

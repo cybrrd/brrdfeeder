@@ -34,6 +34,7 @@ pub struct StatusPayload<'a> {
     heartbeat: &'a HeartbeatPayload,
     inventory: Inventory,
     links: Links,
+    activity: crate::activity::Snapshot,
 }
 
 #[derive(Debug, Serialize)]
@@ -144,6 +145,7 @@ pub fn timestamp(ms: u64) -> Option<String> {
 /// BLE advertising reports, not decoded/deduplicated RID or published frames.
 /// The oldest partial second is excluded (at most one second of undercount).
 pub struct FrameActivity {
+    pub rid: crate::activity::Activity,
     start: Instant,
     counts: Mutex<Vec<(u64, u64)>>,
     last_frame_ms: AtomicU64,
@@ -153,6 +155,7 @@ impl Default for FrameActivity {
     fn default() -> Self {
         Self {
             start: Instant::now(),
+            rid: Default::default(),
             counts: Mutex::new(vec![(0, 0); 3600]),
             last_frame_ms: AtomicU64::new(0),
         }
@@ -190,6 +193,7 @@ impl FrameActivity {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Meaningful {
+    last_detection: Option<u64>,
     memory_cap_events: Option<u64>,
     radio: RadioStatus,
     nats: String,
@@ -214,6 +218,7 @@ struct Meaningful {
 impl StatusPayload<'_> {
     fn meaningful(&self) -> Meaningful {
         Meaningful {
+            last_detection: self.activity.recent.first().map(|r| r.sequence),
             memory_cap_events: self
                 .heartbeat
                 .memory
@@ -375,6 +380,7 @@ impl StatusSource {
                     fix,
                 }),
             },
+            activity: self.frames.rid.snapshot(),
             links: Links {
                 nats_state: self.nats.connection_state(),
                 last_successful_publish: timestamp(
@@ -751,6 +757,21 @@ mod tests {
             "links.last_successful_publish",
             "links.last_frame_observed",
             "links.frames_last_hour",
+            "activity",
+            "activity.sampled_boottime_secs",
+            "activity.detections_last_hour",
+            "activity.aircraft_today",
+            "activity.recent",
+            "activity.recent[].sequence",
+            "activity.recent[].heard_ms",
+            "activity.recent[].first_ms",
+            "activity.recent[].last_ms",
+            "activity.recent[].data",
+            "activity.recent[].data.drone_id",
+            "activity.recent[].data.mac_address",
+            "activity.recent[].data.protocol",
+            "activity.recent[].data.transport",
+            "activity.recent[].data.signal_rssi_dbm",
         ]
         .into_iter()
         .map(str::to_string)
@@ -902,6 +923,7 @@ mod tests {
             .last_publish_ms
             .store(1789776000000, Ordering::Relaxed);
         source.frames.record(3);
+        source.frames.rid.record(&crate::activity::fixture("RID-1"));
         let heartbeat = heartbeat();
         let v: Value =
             serde_json::from_slice(&serde_json::to_vec(&source.snapshot(&heartbeat)).unwrap())

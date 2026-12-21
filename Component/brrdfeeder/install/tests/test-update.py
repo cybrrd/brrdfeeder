@@ -39,6 +39,7 @@ class Update(unittest.TestCase):
         self.work = Path(tmp.name)
         self.app = types.ModuleType("installer")
         exec(self.script.split("<<'PYTHON'\n")[1].rsplit("\nPYTHON", 1)[0], vars(self.app))
+        self.app.STATUS = self.work / "status.json"
         self.app.ROOT = self.work / "opt"
         self.app.ETC = self.work / "etc"
         self.app.ETC.mkdir()
@@ -165,6 +166,32 @@ class Update(unittest.TestCase):
         (self.app.ETC / "updates.json").write_text('{"channel":"latest","daily":false}')
         self.command("--daily")
         self.assertFalse(routes)
+
+    def test_update_receipt_tracks_verified_channel_and_rollback(self):
+        receipt = self.work / "update.json"
+        self.assertFalse(receipt.exists())  # offline install says nothing about GitHub
+        self.release(1)
+        original = self.app.download
+        def simulate(source, name, directory, limit):
+            return original(self.work / "0.95.1", name, directory, limit)
+        self.app.download = simulate
+        self.app.healthy.side_effect = [False, True, True]
+        with self.assertRaisesRegex(RuntimeError, "health check failed"):
+            self.command()
+        checked = json.loads(receipt.read_bytes())
+        self.assertEqual(checked["channel"], "latest")
+        self.assertEqual(checked["available"], "0.95.1")
+        self.assertEqual(self.current.resolve().name, "0.95.0")
+        self.command()
+        self.command("--channel", "stable")
+        self.assertEqual(json.loads(receipt.read_bytes())["channel"], "stable")
+        (self.work / "0.95.1/manifest.sig").write_bytes(b"bad")
+        with self.assertRaisesRegex(ValueError, "bad release signature"):
+            self.command()
+        self.assertIsNone(json.loads(receipt.read_bytes())["available"])
+        with self.assertRaisesRegex(ValueError, "bad release signature"):
+            self.command("--channel", "latest")
+        self.assertEqual(json.loads(receipt.read_bytes())["channel"], "stable")
 
     def test_provision_local_identity_and_preserve_config(self):
         template = runtime()["provision.sh"].split("<<'PY'\n")[1].split("\nPY")[0]

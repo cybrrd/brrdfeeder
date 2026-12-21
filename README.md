@@ -4,9 +4,10 @@
 
 [![Scorecard workflow](https://github.com/cybrrd/brrdfeeder/actions/workflows/scorecard.yml/badge.svg)](https://github.com/cybrrd/brrdfeeder/actions/workflows/scorecard.yml)
 
-BRRDfeeder 0.95.0 receives Remote ID observations on a 64-bit Raspberry Pi.
+BRRDfeeder 0.95.1 receives Remote ID observations on a 64-bit Raspberry Pi.
 Local capture and the BRRDhouse console work without GPS or enrollment.
-Cloud upload is off on fresh installations.
+Cloud upload is off on fresh installations. The [local activity page](Component/brrdhouse/README.md#sensor-activity)
+shows recent detections, their full decoded contents and sensor health.
 
 - [Install and update on Debian 13 or Raspberry Pi OS Trixie](Component/brrdfeeder/install/README.md)
 - [Signed releases](https://github.com/cybrrd/brrdfeeder/releases)

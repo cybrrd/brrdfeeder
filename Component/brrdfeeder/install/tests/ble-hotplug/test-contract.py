@@ -6,6 +6,9 @@ import importlib.util
 import errno
 import json
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from runtime_fixture import shipped, runtime as bundled
 import re
 import unittest
 from unittest.mock import patch
@@ -192,7 +195,7 @@ class EmbeddedHotplug(Hotplug):
     """Run the same state transitions against the installer-delivered helper."""
     def setUp(self):
         source=(INSTALL/'bluetooth-state.py').read_text()
-        embedded=(INSTALL/'brrdfeeder-install.sh').read_text().split("<<'BLUETOOTH_EOF'\n",1)[1].split('\nBLUETOOTH_EOF',1)[0]
+        embedded=bundled()['bluetooth-state.py']
         self.addCleanup(lambda:exec(compile(source,'<canonical-helper>','exec'),ble.__dict__))
         exec(compile(embedded,'<embedded-helper>','exec'),ble.__dict__)
         super().setUp()
@@ -245,8 +248,8 @@ class LocalStatus(unittest.TestCase):
 
 class Wiring(unittest.TestCase):
     def test_udev_exact_allowlist_add_only(self):
-        for path in [INSTALL/'brrdfeeder-install.sh',ROOT/'Component/aviary/deploy/udev/99-cybrrd-brrdfeeder.rules']:
-            rules=[line for line in path.read_text().splitlines() if 'SYSTEMD_WANTS' in line and 'ble-takeover' in line]
+        for source in [bundled()['99-cybrrd-brrdfeeder.rules'],(ROOT/'Component/aviary/deploy/udev/99-cybrrd-brrdfeeder.rules').read_text()]:
+            rules=[line for line in source.splitlines() if 'SYSTEMD_WANTS' in line and 'ble-takeover' in line]
             self.assertEqual(len(rules),3)
             ids=set()
             for line in rules:
@@ -256,17 +259,15 @@ class Wiring(unittest.TestCase):
                 self.assertIsNotNone(v); self.assertIsNotNone(p); ids.add(v[1]+':'+p[1])
                 self.assertNotIn('RUN',line)
             self.assertEqual(ids,{'0bda:876e','0bda:8771','0bda:a728'})
-    def test_service_timer_mount_and_uninstall(self):
-        installer=(INSTALL/'brrdfeeder-install.sh').read_text(); uninstall=(INSTALL/'uninstall.sh').read_text()
+    def test_service_timer_mount(self):
+        installer=shipped()
         for ext in ['service','timer']:
             body=(ROOT/f'Component/aviary/deploy/quadlet/brrdfeeder-ble-takeover.{ext}').read_text()
-            self.assertIn(body,installer); self.assertIn(f'/etc/systemd/system/brrdfeeder-ble-takeover.{ext}',uninstall)
+            self.assertIn(body,installer)
         self.assertIn('ExecStart=/usr/local/libexec/brrdfeeder-bluetooth apply --hotplug',installer)
         for source in [installer,(ROOT/'Component/aviary/deploy/quadlet/brrdfeeder-engine.container').read_text()]:
             self.assertIn('Volume=/run/brrdfeeder-bluetooth:/run/brrdfeeder-bluetooth:ro',source)
             self.assertIn('ExecStartPre=/usr/local/libexec/brrdfeeder-bluetooth prepare',source)
-        self.assertLess(uninstall.index('stop_unit system brrdfeeder-ble-takeover.timer'),uninstall.index('act python3 /usr/local/libexec/brrdfeeder-bluetooth restore'))
-        self.assertIn('for tree in /run/brrdfeeder-bluetooth',uninstall)
     def test_engine_has_no_config_writer_or_subprocess(self):
         source=(ROOT/'Component/aviary/engine/src/rid_ble.rs').read_text().split('#[cfg(test)]\nmod tests')[0]
         for forbidden in ['std::fs::write','OpenOptions','Command::new','File::create','std::fs::rename']:

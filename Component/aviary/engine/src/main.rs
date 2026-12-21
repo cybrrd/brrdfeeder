@@ -7,7 +7,9 @@
 
 mod audit;
 mod backhaul;
-mod blue_policy; // #185 Phase 3 — E-CNP-001 Blue policy verification (the cryptographic membrane)
+// Historical policy vectors remain regression fixtures only.
+#[cfg(test)]
+mod blue_policy;
 mod capabilities;
 mod capture;
 mod capture_identity;
@@ -73,10 +75,6 @@ async fn wait_for_gps(mut readiness: impl FnMut() -> (bool, bool), grace: std::t
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Legacy signed-policy cryptographic pre-flight. Run as a
-    // throwaway `verify-blue <file>` invocation (no capabilities, no NATS):
-    // parse + Ed25519-verify the draft against the compile-pinned key, exit 0
-    // if valid. The host updater refuses to pull/restart on a non-zero exit.
     let argv: Vec<String> = std::env::args().collect();
     if argv.get(1).map(String::as_str) == Some("renew-owner") {
         let cfg = EngineConfig::load_with_fallback(
@@ -90,21 +88,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
         return Ok(());
     }
-    if argv.get(1).map(String::as_str) == Some("verify-blue") {
-        std::process::exit(blue_policy::verify_blue_file(
-            argv.get(2).map(String::as_str),
-        ));
-    }
-    if argv.get(1).map(String::as_str) == Some("update-config") {
-        let path = argv.get(2).ok_or("update-config requires a config file")?;
-        let cfg = EngineConfig::load_with_fallback(path, path)?;
-        println!(
-            "{}",
-            serde_json::json!({"node_id": cfg.node.id,
-            "gps_required": cfg.sensors.gps.required, "status_file": cfg.node.status_file,
-            "upward_enabled": cfg.upward.is_some(),
-            "ring": cfg.node.channel.as_deref().unwrap_or("general")})
-        );
+    if argv.get(1).map(String::as_str) == Some("--version") {
+        println!("BRRDfeeder engine {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     println!("BRRDfeeder Engine container initializing…");
@@ -121,17 +106,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("[+] Linux capabilities verified: cap_net_admin + cap_net_raw");
 
-    let cfg = EngineConfig::load_with_fallback("config.yaml", "../config.yaml")?;
+    let mut cfg = EngineConfig::load_with_fallback("config.yaml", "../config.yaml")?;
+    let configured = &cfg.backhaul.credentials_path;
+    let credentials_path = credential_renewal::active_path(configured);
+    let enrolled = [configured, &credentials_path]
+        .iter()
+        .any(|path| std::path::Path::new(path).is_file());
+    let upload = cfg.backhaul.upload_enabled(enrolled)?;
+    if upload {
+        cfg.sensors.gps.required = true;
+        if let Err(reason) = credential_renewal::prepare(configured, &cfg.node.id) {
+            credential_renewal::unavailable();
+            return Err(reason.into());
+        }
+    }
     let node = cfg.to_node();
 
     let running_identity = identity::RunningIdentity::at_start().await;
     running_identity.log_startup(std::io::stdout(), std::io::stderr())?;
-    let running_build_seq = running_identity.verified_policy_floor();
-    let policy_state_path = std::path::PathBuf::from("/var/lib/brrdfeeder/policy_state.json");
-    // The host package health gate alone commits release watermarks.
     println!(
-        "[+] Node identity locked: id={} version={} loc=({:.6},{:.6})",
-        node.id, node.version, node.location.lat, node.location.lon
+        "[+] node={} version={} upload={}",
+        node.id, node.version, upload
     );
     let capture_selector = capture_identity::Selector::parse(
         cfg.capture.interface.as_deref(),
@@ -193,12 +188,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dedup_window_ms = cfg.tuning.edge_processing.deduplication_window_ms;
     let heartbeat_interval = cfg.tuning.heartbeat.interval_secs;
     let broker_urls = cfg.backhaul.broker_urls.clone();
-    if let Err(reason) = credential_renewal::prepare(&cfg.backhaul.credentials_path, &node.id) {
-        credential_renewal::unavailable();
-        eprintln!("[renewal] unavailable: {reason}");
-    }
-    let credentials_path = credential_renewal::active_path(&cfg.backhaul.credentials_path);
-
     let counters = DropCounters::new();
     let radio = RadioState::new();
     let (tx, rx) = mpsc::channel::<NormalizedTelemetry>(1024);
@@ -212,35 +201,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // inherits flush-confirm delivery + wedge-detect + in-place reconnect +
     // disk spool. Each handle awaits durable disk custody; network waits never
     // stop the dedicated writer. Capture retains its bounded nonblocking handoff.
-    // #185 Phase 3 Drop 1c — the E-CNP-001 verification membrane rides the same
-    // supervised connection: a durable JetStream consumer on this node's control
-    // subject that VERIFIES (does not yet execute) any signed Blue policy.
-    let control = nats_publisher::ControlConfig {
-        node_id: node.id.clone(),
-        stream: "CYBRRD_CONTROL".to_string(),
-        subject: format!("cybrrd.control.blue.policy.{}", node.id),
-        state_path: policy_state_path.clone(),
-        running_build_seq,
-    };
-    let nats = nats_publisher::start(
-        broker_urls.clone(),
-        credentials_path.clone(),
-        counters.clone(),
-        Some(control),
-        &cfg.backhaul.outage_spool,
-    )?;
-    credential_renewal::listen_for_owner_rotation(
-        nats.clone(),
-        cfg.backhaul.credentials_path.clone(),
-        node.id.clone(),
-    )?;
+    let nats = if upload {
+        let nats = nats_publisher::start(
+            broker_urls.clone(),
+            credentials_path.clone(),
+            counters.clone(),
+            &cfg.backhaul.outage_spool,
+        )?;
+        credential_renewal::listen_for_owner_rotation(
+            nats.clone(),
+            cfg.backhaul.credentials_path.clone(),
+            node.id.clone(),
+        )?;
 
-    // Wave 7.1 Inc 8 — shared capture-liveness state. main.rs resolves
-    // the initial ifindex once; from here on the capture loop and the
-    // watchdog re-resolve it (the 2026-05-13 lesson: a cached ifindex
-    // is a substrate lie waiting to happen). A failed initial resolve
-    // is non-fatal — seed 0 and let the capture loop's outer iteration
-    // re-resolve once the interface appears.
+        nats
+    } else {
+        nats_publisher::NatsHandle::local(counters.clone())
+    };
+
     let initial_ifindex = match &capture_selector {
         capture_identity::Selector::Usb(_) => 0,
         capture_identity::Selector::Interface(_) => match watchdog::iface_to_ifindex(&interface) {
@@ -440,13 +418,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // cold-booted feeder stamps frames with a stale clock that the Bohr Spool
     // drops as a causality violation.
     let time_trust = Arc::new(clock_discipline::TimeTrust::new());
-    credential_renewal::start(
-        cfg.backhaul.credentials_path.clone(),
-        node.id.clone(),
-        Arc::clone(&time_trust),
-        nats.clone(),
-    );
-
+    if upload {
+        credential_renewal::start(
+            cfg.backhaul.credentials_path.clone(),
+            node.id.clone(),
+            Arc::clone(&time_trust),
+            nats.clone(),
+        );
+    }
     // Latest-fix shared state + GPS keeper. Spawned BEFORE the startup gate so
     // fixes — and the clock discipline they carry — flow during the grace
     // window (the gate waits on what this task produces). Wave 7.3a consumer is
@@ -488,7 +467,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Separate connections/queues deliberately isolate these two upward lanes
     // from each other and from the multiplexed best-effort telemetry channel.
     let upward_cancel = CancellationToken::new();
-    let upward_task = if let Some(config) = &cfg.upward {
+    let upward_task = if let Some(config) = cfg.upward.as_ref().filter(|_| upload) {
         match upward::start(
             config,
             &node.id,
@@ -521,11 +500,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         loss: Some(counters.clone()),
         identity: running_identity,
         silver: Some(cfg.silver_context()),
-        channel: cfg
-            .node
-            .channel
-            .clone()
-            .unwrap_or_else(|| "general".to_string()),
+        channel: std::env::var("BRRDFEEDER_CHANNEL").unwrap_or_else(|_| "latest".into()),
         time_trust: Arc::clone(&time_trust),
     };
     let ble_inventory = Arc::new(arc_swap::ArcSwapOption::empty());
@@ -572,20 +547,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await;
     });
 
-    // Wave 7.4 + #183 — required-GPS + trusted-time startup gate. When
-    // sensors.gps.required: true (default), the engine refuses to proceed past
-    // this point until BOTH:
-    //   (1) the GPS sensor reaches Healthy (first 3D fix) — position trust, and
-    //   (2) the system clock is GPS-disciplined (#183) — TIME trust.
-    // Position and time are separate trust dimensions; a node that knows WHERE
-    // it is but not WHEN can still poison the lineage (every frame it ships in
-    // the wrong-clock window is silently rejected by the Bohr Spool).
-    //
-    // Operators in dev/test environments without GPS hardware must explicitly
-    // set `sensors.gps.required: false` in config.yaml, which bypasses this gate
-    // AND stamps every emitted frame with `node_position_source: config_static`
-    // (self-disclosing untrusted mode; downstream Reputation Gravity refuses
-    // trust accumulation against such frames).
+    // Federation requires both position and clock trust.
     if cfg.sensors.gps.required {
         let grace_secs = cfg.sensors.gps.startup_grace_secs;
         let grace = std::time::Duration::from_secs(grace_secs.max(60));
@@ -614,11 +576,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         println!("[+] required GPS Healthy + system time GPS-disciplined; engine proceeding");
     } else {
-        println!(
-            "[gps] sensors.gps.required=false (DEV MODE) — engine will start without GPS lock \
-             or time discipline; ALL emitted frames will carry node_position_source: \
-             config_static and are reputation-INELIGIBLE downstream"
-        );
+        println!("[gps] local capture can start without a fix");
     }
 
     // The original substrate_audit_tx is no longer needed in main —
@@ -645,9 +603,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // path; flip the env var to cut over once the test-node-2-side
     // emission is validated against the Phase 2 globe-web consumer
     // (also default-off behind --enable-airspace-consumer).
-    let airspace_publisher_enabled = std::env::var("BRRDFEEDER_ENABLE_AIRSPACE_PUBLISHER")
-        .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
-        .unwrap_or(false);
+    let airspace_publisher_enabled = upload
+        && std::env::var("BRRDFEEDER_ENABLE_AIRSPACE_PUBLISHER")
+            .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+            .unwrap_or(false);
     let observation_store = if airspace_publisher_enabled {
         println!(
             "[green-tick] airspace publisher ENABLED (env BRRDFEEDER_ENABLE_AIRSPACE_PUBLISHER=true)"

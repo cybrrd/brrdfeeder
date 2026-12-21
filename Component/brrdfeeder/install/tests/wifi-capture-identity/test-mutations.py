@@ -42,6 +42,7 @@ with tempfile.TemporaryDirectory(prefix='wifi-identity-mutants-') as temp:
     # Existing engine contract tests embed the sibling installer at compile
     # time. Preserve that dependency in the isolated source fixture as well.
     shutil.copytree(INSTALL, temp/'Component/brrdfeeder/install', ignore=shutil.ignore_patterns('__pycache__'))
+    shutil.copytree(INSTALL.parent/'release', temp/'Component/brrdfeeder/release')
     env['CARGO_TARGET_DIR'] = str(Path(env.get('CARGO_TARGET_DIR', AVIARY/'target')).resolve())
     command = ['cargo', 'test', '--offline', '--locked', '-p', 'engine', 'wifi_', '--', '--nocapture']
     record('rust-baseline', command, copied)

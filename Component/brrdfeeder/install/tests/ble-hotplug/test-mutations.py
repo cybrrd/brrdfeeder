@@ -9,20 +9,22 @@ import subprocess
 import sys
 import tempfile
 ROOT=Path(__file__).resolve().parents[5]
-paths=['Component/brrdfeeder/install/'+p for p in ['bluetooth-state.py','install-log.py','brrdfeeder-install.sh','uninstall.sh','tests/ble-hotplug/test-contract.py','tests/pi-native-p0/test-ble.py']]
-paths += ['Component/aviary/'+p for p in ['engine/src/rid_ble.rs','deploy/udev/99-cybrrd-brrdfeeder.rules','deploy/quadlet/brrdfeeder-engine.container','deploy/quadlet/brrdfeeder-ble-takeover.service','deploy/quadlet/brrdfeeder-ble-takeover.timer']]
+paths=['Component/brrdfeeder/install/tests/ble-hotplug/test-contract.py','Component/brrdfeeder/install/tests/pi-native-p0/test-ble.py','Component/brrdfeeder/install/tests/runtime_fixture.py','Component/brrdfeeder/install/install-log.py','Component/brrdfeeder/release/assemble.py','Component/aviary/engine/src/rid_ble.rs','Component/aviary/engine/Cargo.toml']
+import sys as _sys
+_sys.path.insert(0,str(ROOT/'Component/brrdfeeder/install/tests'))
+from runtime_fixture import runtime
+for name in runtime():
+    matches=[p for p in (ROOT/'Component').glob('**/'+name) if 'target' not in p.parts]
+    assert len(matches)==1,(name,matches)
+    paths.append(str(matches[0].relative_to(ROOT)))
 mutants=[
     ('drop-a728','Component/brrdfeeder/install/bluetooth-state.py',"SUPPORTED = ('0bda:876e', '0bda:8771', '0bda:a728')","SUPPORTED = ('0bda:876e', '0bda:8771')"),
     ('drop-8771','Component/brrdfeeder/install/bluetooth-state.py',"SUPPORTED = ('0bda:876e', '0bda:8771', '0bda:a728')","SUPPORTED = ('0bda:876e', '0bda:a728')"),
-    ('embedded-drop-a728','Component/brrdfeeder/install/brrdfeeder-install.sh',"SUPPORTED = ('0bda:876e', '0bda:8771', '0bda:a728')","SUPPORTED = ('0bda:876e', '0bda:8771')"),
-    ('embedded-drop-8771','Component/brrdfeeder/install/brrdfeeder-install.sh',"SUPPORTED = ('0bda:876e', '0bda:8771', '0bda:a728')","SUPPORTED = ('0bda:876e', '0bda:a728')"),
     ('udev-duplicate-a728','Component/aviary/deploy/udev/99-cybrrd-brrdfeeder.rules','ATTRS{idProduct}=="8771", TAG','ATTRS{idProduct}=="a728", TAG'),
     ('absent-disabled','Component/brrdfeeder/install/bluetooth-state.py',"enabled = ble.get('enabled', 'rid_ble' not in sensors)","enabled = ble.get('enabled', False)"),
     ('explicit-enabled','Component/brrdfeeder/install/bluetooth-state.py',"enabled = ble.get('enabled', 'rid_ble' not in sensors)","enabled = ble.get('enabled', True)"),
     ('selection-too-late','Component/brrdfeeder/install/bluetooth-state.py',"target = selected_controller(adapter)  # Validate before stopping any service or writing state.","target = None"),
-    ('embedded-selection-too-late','Component/brrdfeeder/install/brrdfeeder-install.sh',"target = selected_controller(adapter)  # Validate before stopping any service or writing state.","target = None"),
     ('stale-new-receipt','Component/brrdfeeder/install/bluetooth-state.py',"elif saved_receipt is None and RECEIPT.exists():","elif False:"),
-    ('embedded-stale-new-receipt','Component/brrdfeeder/install/brrdfeeder-install.sh',"elif saved_receipt is None and RECEIPT.exists():","elif False:"),
     ('engine-config-write' ,'Component/aviary/engine/src/rid_ble.rs','const HCI_SYSFS:', 'fn forbidden_write() { std::fs::write("/etc/brrdfeeder/config.yaml", "").unwrap(); }\nconst HCI_SYSFS:'),
     ('udev-other-id','Component/aviary/deploy/udev/99-cybrrd-brrdfeeder.rules','ATTRS{idProduct}=="876e", TAG','ATTRS{idProduct}=="*", TAG'),
 ]

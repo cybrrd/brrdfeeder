@@ -512,14 +512,7 @@ mod tests {
 
     #[test]
     fn installer_template_uses_preset_without_explicit_overrides() {
-        let installer = include_str!("../../../brrdfeeder/install/brrdfeeder-install.sh");
-        let template = installer
-            .split("<<'CFGEOF'\n")
-            .nth(1)
-            .unwrap()
-            .split("\nCFGEOF")
-            .next()
-            .unwrap();
+        let template = include_str!("../../config.yaml");
         let config: serde_json::Value = serde_saphyr::from_str(template).unwrap();
         let hunter: HunterYaml =
             serde_json::from_value(config["capture"]["hunter"].clone()).unwrap();

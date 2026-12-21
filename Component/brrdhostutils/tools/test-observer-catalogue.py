@@ -35,9 +35,6 @@ def scratch(parent=None):
         root.rmdir()
 
 
-def openssl(*args):
-    return subprocess.check_output(["openssl", *args])
-
 
 def read_snapshot(path):
     tables = ("history_window", "devices", "model_evidence", "slots", "containers",
@@ -49,10 +46,10 @@ def read_snapshot(path):
                 for name in tables}
 
 
-def run_until_observed(holder):
+def run_until_observed(holder, binary="/observer"):
     store = Path("/state/unit.db")
     old_id = read_snapshot(store)["history_window"][0]["writer_id"] if store.exists() else None
-    with subprocess.Popen(["/observer", store]) as observer:
+    with subprocess.Popen([binary, store]) as observer:
         try:
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline:
@@ -97,25 +94,26 @@ def inside(held, change):
             (Path("/state") / "before-switch.json").write_text(json.dumps(read_snapshot(Path("/state/unit.db"))))
             installed.unlink()
             installed.symlink_to("/next")
-            run_until_observed(holder)
+            run_until_observed(holder, "/next-observer")
     finally:
         if holder:
             holder.terminate()
             holder.wait(timeout=3)
 
 
-def stage_binary(work, public, target):
-    # Copy source only. The disposable build gets its own freshly generated
-    # public key at the same file that the normal debug build consumes.
+def stage_binary(work, index, target):
+    # Compile the fixture's index just as a new release would. Reuse dependencies.
     workspace = work / "workspace"
-    workspace.mkdir()
-    for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
-        shutil.copyfile(COMPONENT / name, workspace / name)
-    for name in ("crates", ".cargo", "catalogue-src"):
-        shutil.copytree(COMPONENT / name, workspace / name, copy_function=shutil.copyfile)
-    trust = workspace / "catalogue-trust"
-    trust.mkdir()
-    (trust / "ed25519.pub").write_text(public.hex())
+    if not workspace.exists():
+        workspace.mkdir()
+        for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
+            shutil.copyfile(COMPONENT / name, workspace / name)
+        for name in ("crates", ".cargo", "catalogue-src"):
+            shutil.copytree(COMPONENT / name, workspace / name, copy_function=shutil.copyfile)
+        (workspace / "catalogue").mkdir()
+    pin = workspace / "catalogue/catalogue.json"
+    if not pin.exists() or pin.read_bytes() != index.read_bytes():
+        shutil.copyfile(index, pin)
     build = subprocess.run(["cargo", "build", "--locked", "--offline", "-p", "brrd-hostd",
                             "--target-dir", target, "--message-format=json"], cwd=workspace,
                            stdout=subprocess.PIPE, text=True, check=True)
@@ -129,13 +127,11 @@ class CatalogueObserver(unittest.TestCase):
         ctx = scratch()
         cls.work = ctx.__enter__()
         cls.addClassCleanup(ctx.__exit__, None, None, None)
-        cls.key = cls.work / "key"
-        openssl("genpkey", "-algorithm", "ED25519", "-out", cls.key)
-        public = openssl("pkey", "-in", cls.key, "-pubout", "-outform", "DER")
         build_parent = Path(os.environ["CARGO_TARGET_DIR"]).resolve()
         build_parent.mkdir(parents=True, exist_ok=True)
         target = cls.enterClassContext(scratch(build_parent))
-        cls.binary = stage_binary(cls.work, public[-32:], target)
+        cls.target = target
+        cls.binary = stage_binary(cls.work, COMPONENT / "catalogue/catalogue.json", target)
 
     def setUp(self):
         ctx = scratch()
@@ -169,11 +165,15 @@ class CatalogueObserver(unittest.TestCase):
         (dev / "driver").symlink_to("/sys/bus/usb/drivers/usb")
         return dev
 
-    def signed(self, name="catalogue", key=None):
+    def bundled(self, name="catalogue"):
         dest = self.root / name
-        subprocess.run([sys.executable, COMPONENT / "tools/sign-catalogue.py", key or self.key,
+        subprocess.run([sys.executable, COMPONENT / "tools/build-catalogue.py",
                         self.source, dest], check=True)
+        self.pin(dest)
         return dest
+
+    def pin(self, dest):
+        self.binary = stage_binary(self.work, dest / "catalogue.json", self.target)
 
     def change_model(self, key, **changes):
         path = self.source / (key + ".json")
@@ -193,6 +193,12 @@ class CatalogueObserver(unittest.TestCase):
         if Path("/usr/lib64").is_dir():
             args += ["--ro-bind", "/usr/lib64", "/usr/lib64", "--symlink", "usr/lib64", "/lib64"]
         if replacement:
+            # Switch the executable and its matching catalogue together.
+            first_binary = self.root / "first-observer"
+            shutil.copy(self.binary, first_binary)
+            args[args.index("/observer")-1] = first_binary
+            self.pin(replacement)
+            args += ["--ro-bind", self.binary, "/next-observer"]
             args += ["--ro-bind", catalogue, "/first", "--ro-bind", replacement, "/next"]
         elif catalogue:
             args += ["--ro-bind", catalogue, "/usr/share/brrdhostutils/catalogue"]
@@ -229,7 +235,7 @@ class CatalogueObserver(unittest.TestCase):
         self.usb(4, "aaaa", "bbbb")
         self.change_model("RBM-0003", positive_usb={"vendor_id": "1546", "product_id": "01a7",
                                                     "driver": "usb", "descriptor": "USB test device"})
-        cat = self.signed()
+        cat = self.bundled()
         s = self.observe(cat, "verified")
         digest = self.digest(cat)
         self.assertEqual(self.activations(s), [digest])
@@ -258,19 +264,19 @@ class CatalogueObserver(unittest.TestCase):
         self.usb(2, "10c4", "ea60")
         self.change_model("RBM-0003", positive_usb={"vendor_id": "10c4", "product_id": "ea60"},
                           negative_usb={"vendor_id": "ffff", "product_id": "ffff"})
-        s = self.observe(self.signed(), "ambiguous")
+        s = self.observe(self.bundled(), "ambiguous")
         m, = s["model_evidence"]
         self.assertEqual((json.loads(m["candidate_keys"]), m["eligibility"], m["profile_revision"]),
                          (["RBM-0003", "RBM-0008"], "pending", None))
 
     def test_restarts(self):
         self.usb(2, "10c4", "ea60")
-        cat = self.signed()
+        cat = self.bundled()
         d1 = self.digest(cat)
         self.assertEqual(self.activations(self.observe(cat, "initial")), [d1])
         self.assertEqual(self.activations(self.observe(cat, "same")), [d1])
         self.change_model("RBM-0008", notes="Updated operator notes")
-        cat = self.signed("changed")
+        cat = self.bundled("changed")
         d2 = self.digest(cat)
         s = self.observe(cat, "changed")
         self.assertEqual(self.activations(s), [d1, d2])
@@ -282,7 +288,7 @@ class CatalogueObserver(unittest.TestCase):
 
     def test_refusal_during_inventory_gap(self):
         bridge = self.usb(2, "10c4", "ea60")
-        before = self.observe(self.signed(), "before-scan-gap")["devices"][0]
+        before = self.observe(self.bundled(), "before-scan-gap")["devices"][0]
         (bridge / "devnum").write_text("invalid")
         s = self.observe(None, "refused-with-scan-gap")
         self.assertEqual(s["model_evidence"], [])
@@ -308,14 +314,9 @@ class CatalogueObserver(unittest.TestCase):
         self.usb(2, "10c4", "ea60")
         for case, reason in (("missing", "cannot open catalogue directory"),
                              ("empty", "cannot open catalogue.json:"),
-                             ("unsigned", "cannot open catalogue.json.sig:"),
-                             ("wrong-key", "invalid signature for catalogue.json"),
-                             ("truncated", "invalid signature length for catalogue.json"),
-                             ("changed-index", "invalid signature for catalogue.json"),
+                             ("changed-index", "catalogue index differs from release"),
                              ("tampered", "digest mismatch for RBM-0008.json"),
-                             ("member-signature", "invalid signature for RBM-0008.json"),
                              ("missing-member", "cannot open RBM-0008.json:"),
-                             ("unsigned-member", "cannot open RBM-0008.json.sig:"),
                              ("symlinked-member", "RBM-0008.json must be a regular file"),
                              ("extra", "unlisted file in catalogue"),
                              ("malformed", "invalid catalogue JSON:")):
@@ -325,29 +326,16 @@ class CatalogueObserver(unittest.TestCase):
                     cat = None
                 elif case == "empty":
                     cat.mkdir()
-                elif case == "wrong-key":
-                    other = self.root / "other-key"
-                    openssl("genpkey", "-algorithm", "ED25519", "-out", other)
-                    self.signed(case, other)
                 else:
-                    self.signed(case)
+                    self.bundled(case)
                     member = cat / "RBM-0008.json"
-                    sig = cat / "catalogue.json.sig"
-                    if case == "unsigned":
-                        sig.unlink()
-                    elif case == "truncated":
-                        sig.write_bytes(sig.read_bytes()[:12])
-                    elif case == "changed-index":
+                    if case == "changed-index":
                         index = cat / "catalogue.json"
                         index.write_bytes(index.read_bytes() + b" ")
                     elif case == "tampered":
                         member.write_bytes(member.read_bytes() + b" ")
-                    elif case == "member-signature":
-                        (cat / "RBM-0008.json.sig").write_bytes(sig.read_bytes())
                     elif case == "missing-member":
                         member.unlink()
-                    elif case == "unsigned-member":
-                        (cat / "RBM-0008.json.sig").unlink()
                     elif case == "symlinked-member":
                         member.unlink()
                         member.symlink_to("RBM-0003.json")
@@ -356,12 +344,12 @@ class CatalogueObserver(unittest.TestCase):
                     elif case == "malformed":
                         index = cat / "catalogue.json"
                         index.write_text("{")
-                        openssl("pkeyutl", "-sign", "-rawin", "-inkey", self.key, "-in", index, "-out", sig)
+                        self.pin(cat)
                 snapshot = self.observe(cat, case)
                 self.assertEqual(self.activations(snapshot), [])
                 self.check_refused(snapshot, reason)
 
-    def test_invalid_signed_metadata(self):
+    def test_invalid_release_metadata(self):
         self.usb(2, "10c4", "ea60")
         for case, field, value, reason in (
                 ("malformed-key", "key", "RBM-00ZZ", "malformed RBM key"),
@@ -372,7 +360,7 @@ class CatalogueObserver(unittest.TestCase):
                 ("unknown-field", "extra", True, "invalid catalogue JSON:"),
                 ("duplicate-field", None, None, "invalid catalogue JSON:")):
             with self.subTest(case=case):
-                cat = self.signed(case)
+                cat = self.bundled(case)
                 index = cat / "catalogue.json"
                 data = json.loads(index.read_bytes())
                 if field in ("key", "sha256"):
@@ -383,8 +371,7 @@ class CatalogueObserver(unittest.TestCase):
                     index.write_text(json.dumps(data))
                 else:
                     index.write_text(index.read_text().replace('"format":', '"format":"first","format":'))
-                openssl("pkeyutl", "-sign", "-rawin", "-inkey", self.key, "-in", index,
-                        "-out", cat / "catalogue.json.sig")
+                self.pin(cat)
                 s = self.observe(cat, case)
                 self.assertEqual(self.activations(s), [])
                 self.check_refused(s, reason)
@@ -397,7 +384,7 @@ class CatalogueObserver(unittest.TestCase):
             with self.subTest(case=case):
                 shutil.copyfile(COMPONENT / "catalogue-src/RBM-0008.json", self.source / "RBM-0008.json")
                 self.change_model("RBM-0008", **{field: value})
-                s = self.observe(self.signed(case), case)
+                s = self.observe(self.bundled(case), case)
                 self.assertEqual(self.activations(s), [])
                 self.check_refused(s, reason)
 
@@ -408,7 +395,7 @@ class CatalogueObserver(unittest.TestCase):
         entry.parent.mkdir(parents=True)
         entry.symlink_to("../../bus/usb/devices/1-2/ttyUSB0")
         self.change_model("RBM-0003", status="withdrawn")
-        cat = self.signed()
+        cat = self.bundled()
         for held in (False, True):
             with self.subTest(held=held):
                 s = self.observe(cat, "withdrawn-held" if held else "withdrawn-new", held)
@@ -430,7 +417,8 @@ class CatalogueObserver(unittest.TestCase):
         # The freshly witnessed holder of the previously identified attachment
         # still has the same generation and the withdrawal warning.
         self.change_model("RBM-0003", positive_usb={"vendor_id": "ffff", "product_id": "ffff"})
-        revised = self.signed("withdrawn-revised")
+        revised = self.bundled("withdrawn-revised")
+        self.pin(cat)
         s = self.observe(cat, "withdrawn-retained", held=True, replacement=revised)
         before = json.loads((self.root / "state/before-switch.json").read_bytes())
         prior, = (r for r in before["slots"] if r["slot"] == "gps")
@@ -446,6 +434,7 @@ class CatalogueObserver(unittest.TestCase):
         # on this new device cannot carry the old identity or identify the board.
         (dev / "idVendor").write_text("10c4")
         (dev / "idProduct").write_text("ea60")
+        self.pin(revised)
         s = self.observe(revised, "held-shared-bridge", held=True)
         m, = s["model_evidence"]
         self.assertEqual((json.loads(m["candidate_keys"]), m["eligibility"]), (["RBM-0008"], "pending"))

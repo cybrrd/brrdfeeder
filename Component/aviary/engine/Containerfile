@@ -105,8 +105,8 @@ RUN case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*) echo 'SOURCE_DATE_EPOCH must be a 
     && chmod 0755 /etc/brrdfeeder/secrets
 
 COPY --from=builder /engine /usr/local/bin/brrdfeeder-engine
-# Same verifier/config parser, separate inode without file capabilities. Linux
-# rejects the capture binary under the updater's empty capability bounding set.
+# Owner renewal uses the same binary without capture capabilities.
+
 COPY --from=builder /engine /usr/local/libexec/brrdfeeder-policy
 
 # File capabilities. cap_net_admin + cap_net_raw are probed at startup (Wave

@@ -11,13 +11,15 @@ EngineConfig {
         storage_class: Some(
             "ephemeral",
         ),
-        location: NodeLocationYaml {
-            latitude: 40.88259,
-            longitude: -95.69092,
-            elevation_meters: 320.0,
-        },
+        location: Some(
+            NodeLocationYaml {
+                latitude: 40.88259,
+                longitude: -95.69092,
+                elevation_meters: 320.0,
+            },
+        ),
         version: None,
-        channel: Some(
+        legacy_channel: Some(
             "general",
         ),
     },
@@ -41,6 +43,7 @@ EngineConfig {
         },
     },
     backhaul: BackhaulYaml {
+        upload: None,
         outage_spool: Config {
             directory: "/var/lib/brrdfeeder/outage",
             cap_bytes: 2147483648,

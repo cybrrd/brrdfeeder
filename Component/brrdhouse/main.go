@@ -93,7 +93,7 @@ func newConsole(path, allowed string) (*console, error) {
 func (c *console) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	// Public release marker also makes the healthy drill console distinct from N.
-	w.Header().Set("X-BRRDhouse-Release", "0.9.1")
+	w.Header().Set("X-BRRDhouse-Release", productVersion)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -194,13 +194,20 @@ func (c *console) events(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const productVersion = "0.95.0"
+
 func main() {
+	version := flag.Bool("version", false, "print product version")
 	listen := flag.String("listen", "127.0.0.1:8080", "literal LAN IP:port; never a wildcard address")
 	hosts := flag.String("allowed-hosts", "127.0.0.1:8080,localhost:8080", "comma-separated exact HTTP authorities, including port")
 	path := flag.String("status-file", "/status/status.json", "read-only engine status file")
 	policy := defaultGPSPolicy()
 	policy.flags(flag.CommandLine)
 	flag.Parse()
+	if *version {
+		fmt.Println("BRRDhouse " + productVersion)
+		return
+	}
 	if err := policy.validate(); err != nil {
 		log.Fatal(err)
 	}

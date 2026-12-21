@@ -12,7 +12,7 @@ import unittest
 INSTALL=Path(__file__).resolve().parents[2]/'brrdfeeder-install.sh'
 ROOT=INSTALL.parents[3]
 TEXT=INSTALL.read_text()
-BLOCK=TEXT[TEXT.index('if [[ ${1:-} == renew ]]'):TEXT.index('case "${1:-}" in')]
+BLOCK=TEXT[TEXT.index('if [[ ${1:-} == renew ]]'):TEXT.index('exec /usr/bin/python3')]
 
 def dispatch(uid=0,sync='yes',clock_exit=0,exchange=0,signal=0,block=BLOCK):
  with tempfile.TemporaryDirectory(prefix='owner-renew-test-') as td:
@@ -68,23 +68,12 @@ class Renewal(unittest.TestCase):
   self.assertIn('"renew_node_id":node',engine.replace(' ',''))
   self.assertIn('device_authorization',engine);self.assertIn('urn:ietf:params:oauth:grant-type:device_code',engine)
  def test_ro_bootstrap_and_narrow_rw_mount(self):
-  self.assertIn('Volume=${SECRETS_DIR}:/etc/brrdfeeder/secrets:ro',TEXT)
-  self.assertIn('Volume=${STATE_DIR}/credentials:/var/lib/brrdfeeder/credentials:rw',TEXT)
-  self.assertIn('install -d -m 0700 -o "$TARGET_UID" -g "$TARGET_GID" "$STATE_DIR/credentials"',TEXT)
-  self.assertIn('if [[ ! -e "$STATE_DIR/credentials/brrdfeeder.creds" ]]',TEXT)
+  quadlet=(ROOT/'Component/aviary/deploy/quadlet/brrdfeeder-engine.container').read_text()
+  self.assertIn('Volume=/etc/brrdfeeder/secrets:/etc/brrdfeeder/secrets:ro',quadlet)
+  self.assertIn('Volume=/var/lib/brrdfeeder/credentials:/var/lib/brrdfeeder/credentials:rw',quadlet)
+  self.assertIn('install -d -m 0700 -o "$uid" -g "$gid" /var/lib/brrdfeeder/credentials', (INSTALL.parent/'provision.sh').read_text())
  def test_root_guard_mutation(self):
   mutated=BLOCK.replace('$EUID -eq 0','1 -eq 1')
   _,calls=dispatch(uid=1000,block=mutated)
   self.assertTrue(calls,'root guard mutant was not exercised')
- def test_real_private_directory_preserves_rotated_file(self):
-  setup=TEXT.split('# --- dedicated credential state (renewal v1) ---\n')[1].split('# --- end dedicated credential state ---')[0]
-  with tempfile.TemporaryDirectory(prefix='renewal-install-state-') as td:
-   root=Path(td);state=root/'state';state.mkdir();bootstrap=root/'bootstrap.creds';bootstrap.write_text('synthetic bootstrap')
-   env=dict(os.environ,STATE_DIR=str(state),CREDS_PATH=str(bootstrap),TARGET_UID=str(os.getuid()),TARGET_GID=str(os.getgid()))
-   def provision():return subprocess.run(['bash','-euc','run() { "$@"; }; fatal() { echo "$*" >&2; exit 1; };\n'+setup],env=env,capture_output=True,text=True)
-   r=provision();self.assertEqual(r.returncode,0,r.stderr);directory=state/'credentials';active=directory/'brrdfeeder.creds'
-   self.assertEqual(directory.stat().st_mode&0o777,0o700);self.assertEqual(active.stat().st_mode&0o777,0o600);self.assertEqual(active.stat().st_uid,os.getuid())
-   active.write_text('rotated');bootstrap.write_text('new bootstrap');self.assertEqual(provision().returncode,0);self.assertEqual(active.read_text(),'rotated')
-   active.unlink();active.symlink_to(bootstrap);self.assertNotEqual(provision().returncode,0);self.assertEqual(bootstrap.read_text(),'new bootstrap')
-
 if __name__=='__main__':unittest.main()

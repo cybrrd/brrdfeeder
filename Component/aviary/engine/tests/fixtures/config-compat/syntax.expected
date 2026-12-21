@@ -7,13 +7,15 @@ EngineConfig {
         status_file: None,
         status_interval_secs: 60,
         storage_class: None,
-        location: NodeLocationYaml {
-            latitude: 40.0,
-            longitude: -95.0,
-            elevation_meters: 0.0,
-        },
+        location: Some(
+            NodeLocationYaml {
+                latitude: 40.0,
+                longitude: -95.0,
+                elevation_meters: 0.0,
+            },
+        ),
         version: None,
-        channel: None,
+        legacy_channel: None,
     },
     capture: CaptureYaml {
         interface: Some(
@@ -44,6 +46,7 @@ EngineConfig {
         },
     },
     backhaul: BackhaulYaml {
+        upload: None,
         outage_spool: Config {
             directory: "/var/lib/brrdfeeder/outage",
             cap_bytes: 2147483648,

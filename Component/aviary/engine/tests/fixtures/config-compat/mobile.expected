@@ -9,13 +9,15 @@ EngineConfig {
         storage_class: Some(
             "ephemeral",
         ),
-        location: NodeLocationYaml {
-            latitude: 40.88259,
-            longitude: -95.69092,
-            elevation_meters: 320.0,
-        },
+        location: Some(
+            NodeLocationYaml {
+                latitude: 40.88259,
+                longitude: -95.69092,
+                elevation_meters: 320.0,
+            },
+        ),
         version: None,
-        channel: None,
+        legacy_channel: None,
     },
     capture: CaptureYaml {
         interface: Some(
@@ -41,6 +43,7 @@ EngineConfig {
         },
     },
     backhaul: BackhaulYaml {
+        upload: None,
         outage_spool: Config {
             directory: "/var/lib/brrdfeeder/outage",
             cap_bytes: 2147483648,
@@ -76,7 +79,7 @@ EngineConfig {
             },
             device: "/dev/cybrrd_gps",
             baud: 9600,
-            required: true,
+            required: false,
             startup_grace_secs: 120,
             stale_after_secs: 30,
         },

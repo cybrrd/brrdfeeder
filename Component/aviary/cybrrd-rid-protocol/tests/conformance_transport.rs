@@ -23,8 +23,16 @@ const PREDICTIONS: &str = include_str!("conformance/predictions.json");
 
 /// Rows today's record cannot carry in full.
 const NOT_REPORTED: &[&str] = &[
-    "T-BCN-BSSID", "T-BCN-CHANNEL", "T-NAN-SDEA", "T-NAN-CHANNEL", "T-BT4-ADVTYPE", "T-BT4-TXADD",
-    "T-BT5-ADVTYPE", "T-BT5-ADVA", "T-BT5-ADI", "T-BT5-LENGTH",
+    "T-BCN-BSSID",
+    "T-BCN-CHANNEL",
+    "T-NAN-SDEA",
+    "T-NAN-CHANNEL",
+    "T-BT4-ADVTYPE",
+    "T-BT4-TXADD",
+    "T-BT5-ADVTYPE",
+    "T-BT5-ADVA",
+    "T-BT5-ADI",
+    "T-BT5-LENGTH",
 ];
 
 #[derive(Default)]
@@ -56,11 +64,16 @@ impl Tally {
 }
 
 fn bytes(hex: &str) -> Vec<u8> {
-    (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("hex")).collect()
+    (0..hex.len() / 2)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("hex"))
+        .collect()
 }
 
 fn address(text: &str) -> [u8; 6] {
-    let parts: Vec<u8> = text.split(':').map(|p| u8::from_str_radix(p, 16).expect("address")).collect();
+    let parts: Vec<u8> = text
+        .split(':')
+        .map(|p| u8::from_str_radix(p, 16).expect("address"))
+        .collect();
     parts.try_into().expect("six bytes")
 }
 
@@ -76,7 +89,9 @@ fn reported_right(row: &str, want: &Value, record: &Value) -> bool {
         "T-NAN-FRAME" => record["transport"] == "wifi_nan",
         "T-BT4-PHY" => record["transport"] == "bt4_legacy",
         "T-BT5-PHY" => record["transport"] == "bt5_long_range",
-        "T-BCN-COUNTER" | "T-NAN-COUNTER" | "T-BT4-COUNTER" | "T-BT5-COUNTER" => &record["message_counter"] == want,
+        "T-BCN-COUNTER" | "T-NAN-COUNTER" | "T-BT4-COUNTER" | "T-BT5-COUNTER" => {
+            &record["message_counter"] == want
+        }
         "T-BCN-PACK" | "T-NAN-PACK" | "T-BT5-PACK" => record["hardware_serial"] == want["serial"],
         "T-NAN-CLUSTER" => &record["wifi_bssid"] == want,
         "T-BT4-ADVA" => &record["mac_address"] == want,
@@ -86,7 +101,9 @@ fn reported_right(row: &str, want: &Value, record: &Value) -> bool {
 
 /// Does the record name this row as nonconforming? Today's record has no such member.
 fn marked(row: &str, record: &Value) -> bool {
-    record["nonconformities"].as_array().is_some_and(|n| n.iter().any(|x| x["row"] == row))
+    record["nonconformities"]
+        .as_array()
+        .is_some_and(|n| n.iter().any(|x| x["row"] == row))
 }
 
 #[test]
@@ -107,8 +124,15 @@ fn transports_match_preregistered_predictions() {
             let bluetooth = f.get("phy").is_some();
             let before = counted_drops();
             let decoded = if bluetooth {
-                let phy = if f["phy"] == "le_coded" { BlePhy::LeCoded } else { BlePhy::Le1M };
-                let meta = BleMeta { phy, extended: f["extended"].as_bool().expect("extended") };
+                let phy = if f["phy"] == "le_coded" {
+                    BlePhy::LeCoded
+                } else {
+                    BlePhy::Le1M
+                };
+                let meta = BleMeta {
+                    phy,
+                    extended: f["extended"].as_bool().expect("extended"),
+                };
                 decoder.ingest(&data, address(f["addr"].as_str().expect("addr")), -60, meta)
             } else {
                 ingest_frame(&data, -60)
@@ -126,18 +150,31 @@ fn transports_match_preregistered_predictions() {
                 match &record {
                     None => tally.score(false, format!("{id}: no record")),
                     Some(rec) if conforming => {
-                        tally.score(reported_right(row, &r["value"], rec), format!("{id}: wrong value, want {}", r["value"]));
+                        tally.score(
+                            reported_right(row, &r["value"], rec),
+                            format!("{id}: wrong value, want {}", r["value"]),
+                        );
                     }
-                    Some(rec) => tally.score(marked(row, rec), format!("{id}: accepted without marking the deviation")),
+                    Some(rec) => tally.score(
+                        marked(row, rec),
+                        format!("{id}: accepted without marking the deviation"),
+                    ),
                 }
             }
 
-            rules.entry("RX-NODROP".into()).or_default().score(record.is_some() || counted, format!("{id}: silent drop"));
+            rules
+                .entry("RX-NODROP".into())
+                .or_default()
+                .score(record.is_some() || counted, format!("{id}: silent drop"));
             if !conforming {
-                rules.entry("CY-NONSTANDARD-KEPT".into()).or_default().score(record.is_some(), format!("{id}: not kept"));
+                rules
+                    .entry("CY-NONSTANDARD-KEPT".into())
+                    .or_default()
+                    .score(record.is_some(), format!("{id}: not kept"));
             }
             // A Bluetooth 4 message other than a Basic ID cannot itself carry a serial.
-            if let (Some(rec), Some(kind)) = (&record, f["rows"]["T-BT4-MESSAGE"]["value"].as_u64()) {
+            if let (Some(rec), Some(kind)) = (&record, f["rows"]["T-BT4-MESSAGE"]["value"].as_u64())
+            {
                 if kind != 0 && rec.get("hardware_serial").is_some() {
                     rules.entry("RX-INFERENCE".into()).or_default().score(
                         rec.get("inferences").is_some(),
@@ -150,12 +187,24 @@ fn transports_match_preregistered_predictions() {
 
     let predictions: Value = serde_json::from_str(PREDICTIONS).expect("predictions JSON");
     let mut mismatches = Vec::new();
-    println!("transports: {frames} frames, {} rows, {} rules", rows.len(), rules.len());
+    println!(
+        "transports: {frames} frames, {} rows, {} rules",
+        rows.len(),
+        rules.len()
+    );
     for (section, tallies) in [("rows", &rows), ("rules", &rules)] {
-        let wants = predictions[section].as_object().expect("predictions section");
+        let wants = predictions[section]
+            .as_object()
+            .expect("predictions section");
         for (name, t) in tallies {
-            let (actual, want) = (t.verdict(), wants.get(name).and_then(Value::as_str).unwrap_or("(none)"));
-            println!("{name:20} {:>3} {:>3} {:>3}  {actual:8} {want:8}", t.pass, t.fail, t.absent);
+            let (actual, want) = (
+                t.verdict(),
+                wants.get(name).and_then(Value::as_str).unwrap_or("(none)"),
+            );
+            println!(
+                "{name:20} {:>3} {:>3} {:>3}  {actual:8} {want:8}",
+                t.pass, t.fail, t.absent
+            );
             for f in &t.failures {
                 println!("    {f}");
             }
@@ -167,5 +216,9 @@ fn transports_match_preregistered_predictions() {
             mismatches.push(format!("{name}: predicted but no vector covers it"));
         }
     }
-    assert!(mismatches.is_empty(), "outcome differs from the pre-registered predictions:\n{}", mismatches.join("\n"));
+    assert!(
+        mismatches.is_empty(),
+        "outcome differs from the pre-registered predictions:\n{}",
+        mismatches.join("\n")
+    );
 }

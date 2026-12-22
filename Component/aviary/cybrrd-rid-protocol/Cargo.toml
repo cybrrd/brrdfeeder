@@ -15,3 +15,5 @@ cybrrd-rid-core = { path = "../cybrrd-rid-core" }
 
 [dev-dependencies]
 serde_json = "1.0"
+# Property tests only (tests/never_panics.rs); not linked into the library.
+proptest = { version = "1", default-features = false, features = ["std"] }

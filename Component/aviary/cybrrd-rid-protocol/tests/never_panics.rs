@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Macawi LLC
+//! Property: no bytes from the air may panic the decoder, and any record it returns must serialize.
+//!
+//! Random bytes alone are nearly always refused at the first check, so most inputs start from a real
+//! conformance vector and are then damaged: bytes overwritten, then cut short or extended.
+
+use cybrrd_rid_core::{decode_message_pack, decode_message_pack_strict, decode_single_message};
+use cybrrd_rid_protocol::ble::{BleDecoder, BleMeta, BlePhy};
+use cybrrd_rid_protocol::router::ingest_frame;
+use proptest::prelude::*;
+use serde_json::Value;
+
+const MESSAGES: &str =
+    include_str!("../../cybrrd-rid-core/tests/conformance/vectors/messages.jsonl");
+const PACKS: &str = include_str!("../../cybrrd-rid-core/tests/conformance/vectors/packs.jsonl");
+const TRANSPORTS: &str = include_str!("conformance/vectors/transports.jsonl");
+
+fn bytes(v: &Value) -> Vec<u8> {
+    let h = v["hex"].as_str().expect("hex");
+    (0..h.len() / 2)
+        .map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).expect("hex"))
+        .collect()
+}
+
+fn lines(text: &str) -> impl Iterator<Item = Value> + '_ {
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("vector JSON"))
+}
+
+fn payloads() -> Vec<Vec<u8>> {
+    lines(MESSAGES)
+        .chain(lines(PACKS))
+        .filter(|v| v.get("hex").is_some())
+        .map(|v| bytes(&v))
+        .collect()
+}
+
+fn frames(bluetooth: bool) -> Vec<Vec<u8>> {
+    lines(TRANSPORTS)
+        .filter_map(|v| v["frames"].as_array().cloned())
+        .flatten()
+        .filter(|f| f.get("phy").is_some() == bluetooth)
+        .map(|f| bytes(&f))
+        .collect()
+}
+
+/// A seed with up to eight bytes overwritten, then cut or extended; one case in five is pure noise.
+fn damaged(seeds: Vec<Vec<u8>>) -> impl Strategy<Value = Vec<u8>> {
+    assert!(
+        !seeds.is_empty(),
+        "no seeds: the property would prove nothing"
+    );
+    let from_seed = (
+        proptest::sample::select(seeds),
+        proptest::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 0..8),
+        any::<prop::sample::Index>(),
+        0..3u8,
+        proptest::collection::vec(any::<u8>(), 0..64),
+    )
+        .prop_map(|(mut b, edits, cut, shape, tail)| {
+            for (at, value) in edits {
+                let i = at.index(b.len());
+                b[i] = value;
+            }
+            match shape {
+                1 => b.truncate(cut.index(b.len() + 1)),
+                2 => b.extend(tail),
+                _ => {}
+            }
+            b
+        });
+    prop_oneof![4 => from_seed, 1 => proptest::collection::vec(any::<u8>(), 0..600)]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 20_000, failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn payload_decoders(b in damaged(payloads())) {
+        let _ = decode_message_pack(&b);
+        let _ = decode_message_pack_strict(&b);
+        let _ = decode_single_message(&b);
+    }
+
+    #[test]
+    fn wifi_frames(b in damaged(frames(false)), rssi in any::<i32>()) {
+        if let Some(record) = ingest_frame(&b, rssi) {
+            prop_assert!(serde_json::to_string(&record).is_ok());
+        }
+    }
+
+    #[test]
+    fn bluetooth_sequences(
+        ads in proptest::collection::vec((damaged(frames(true)), any::<bool>(), any::<bool>(), 0..3u8), 1..6),
+        rssi in any::<i32>(),
+    ) {
+        // One decoder across the sequence: the identity cache is part of what must hold.
+        let mut decoder = BleDecoder::default();
+        for (ad, coded, extended, last) in ads {
+            let phy = if coded { BlePhy::LeCoded } else { BlePhy::Le1M };
+            if let Some(record) = decoder.ingest(&ad, [2, 0, 0, 0, 0, last], rssi, BleMeta { phy, extended }) {
+                prop_assert!(serde_json::to_string(&record).is_ok());
+            }
+        }
+    }
+}

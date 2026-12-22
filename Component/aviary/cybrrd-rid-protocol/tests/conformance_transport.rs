@@ -21,6 +21,18 @@ use std::collections::BTreeMap;
 const VECTORS: &str = include_str!("conformance/vectors/transports.jsonl");
 const PREDICTIONS: &str = include_str!("conformance/predictions.json");
 
+/// The committed text, or the file of this name in the folder `RID_CAPTURE_VECTORS` points at. Real recordings
+/// hold serials and positions, so they are kept private and scored with this same test.
+fn source(name: &str, public: &str) -> String {
+    std::env::var_os("RID_CAPTURE_VECTORS").map_or_else(
+        || public.to_owned(),
+        |dir| {
+            let path = std::path::Path::new(&dir).join(name);
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        },
+    )
+}
+
 /// Rows today's record cannot carry in full.
 const NOT_REPORTED: &[&str] = &[
     "T-BCN-BSSID",
@@ -111,7 +123,10 @@ fn transports_match_preregistered_predictions() {
     let mut rows: BTreeMap<String, Tally> = BTreeMap::new();
     let mut rules: BTreeMap<String, Tally> = BTreeMap::new();
     let mut frames = 0;
-    for line in VECTORS.lines().filter(|l| !l.trim().is_empty()) {
+    for line in source("transports.jsonl", VECTORS)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+    {
         let v: Value = serde_json::from_str(line).expect("vector JSON");
         if v.get("header").is_some() {
             continue;
@@ -185,7 +200,9 @@ fn transports_match_preregistered_predictions() {
         }
     }
 
-    let predictions: Value = serde_json::from_str(PREDICTIONS).expect("predictions JSON");
+    let predictions: Value =
+        serde_json::from_str(&source("predictions-transport.json", PREDICTIONS))
+            .expect("predictions JSON");
     let mut mismatches = Vec::new();
     println!(
         "transports: {frames} frames, {} rows, {} rules",

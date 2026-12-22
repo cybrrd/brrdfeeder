@@ -17,6 +17,13 @@ Run, from `Component/aviary`:
 
     cargo test -p cybrrd-rid-core -p cybrrd-rid-protocol -- --nocapture
 
+To score your own recordings, put `messages.jsonl`, `packs.jsonl` and `transports.jsonl` in the same format, with
+`predictions-core.json`, `predictions-transport.json` and `predictions-record.json`, in one folder and name it:
+
+    RID_CAPTURE_VECTORS=/path/to/folder cargo test -p cybrrd-rid-core -p cybrrd-rid-protocol preregistered
+
+Recordings hold real serials and positions, and so does the printed output. Keep both out of this repository.
+
 ## Rules
 
 - Each predictions file was committed before the test that reads it. When the decoder is fixed, the change to

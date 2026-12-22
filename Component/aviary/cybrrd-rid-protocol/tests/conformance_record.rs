@@ -17,6 +17,18 @@ const MESSAGES: &str =
     include_str!("../../cybrrd-rid-core/tests/conformance/vectors/messages.jsonl");
 const PREDICTIONS: &str = include_str!("conformance/predictions-record.json");
 
+/// The committed text, or the file of this name in the folder `RID_CAPTURE_VECTORS` points at. Real recordings
+/// hold serials and positions, so they are kept private and scored with this same test.
+fn source(name: &str, public: &str) -> String {
+    std::env::var_os("RID_CAPTURE_VECTORS").map_or_else(
+        || public.to_owned(),
+        |dir| {
+            let path = std::path::Path::new(&dir).join(name);
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        },
+    )
+}
+
 /// Rule -> the members of the G2 record that must all be present.
 const MEMBERS: &[(&str, &[&str])] = &[
     (
@@ -67,7 +79,7 @@ fn address(text: &str) -> [u8; 6] {
 #[test]
 fn records_match_preregistered_predictions() {
     // System messages with a known operator position, by their bytes on the air.
-    let systems: Vec<(String, f64, f64)> = vectors(MESSAGES)
+    let systems: Vec<(String, f64, f64)> = vectors(&source("messages.jsonl", MESSAGES))
         .iter()
         .filter_map(|m| {
             let f = &m["fields"];
@@ -90,7 +102,7 @@ fn records_match_preregistered_predictions() {
         }
     };
     let mut records = 0;
-    for v in vectors(TRANSPORTS) {
+    for v in vectors(&source("transports.jsonl", TRANSPORTS)) {
         let mut decoder = BleDecoder::default();
         for f in v["frames"].as_array().expect("frames") {
             let hex = f["hex"].as_str().expect("hex");
@@ -141,7 +153,8 @@ fn records_match_preregistered_predictions() {
     }
     assert!(records > 0, "the decoder returned no record at all");
 
-    let predictions: Value = serde_json::from_str(PREDICTIONS).expect("predictions JSON");
+    let predictions: Value = serde_json::from_str(&source("predictions-record.json", PREDICTIONS))
+        .expect("predictions JSON");
     let wants = predictions["rules"].as_object().expect("rules");
     let mut mismatches = Vec::new();
     println!("record rules over {records} records");

@@ -322,3 +322,27 @@ fn packs_match_preregistered_predictions() {
         mismatches.join("\n")
     );
 }
+
+/// Found by mutation testing: no pack vector sends a registration before the serial, and the field score
+/// for the ID is already partial, so losing the serial in that order went unnoticed.
+#[test]
+fn serial_sent_after_a_registration_is_kept() {
+    let message = |id: &str| -> Vec<u8> {
+        VECTORS
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).expect("vector JSON"))
+            .find(|v| v["id"] == id)
+            .map(|v| hex_bytes(v["hex"].as_str().expect("hex")))
+            .unwrap_or_else(|| panic!("no vector {id}"))
+    };
+    let mut pack = vec![0xF2, 25, 3];
+    for id in ["bid-caa", "bid-serial", "loc-ordinary"] {
+        pack.extend(message(id));
+    }
+    let out = decode_message_pack_strict(&pack).expect("pack decodes");
+    assert_eq!(out.hardware_serial.as_deref(), Some("1596F12345678901ABCD"));
+    assert!(
+        out.caa_registration.is_some(),
+        "the registration is kept too"
+    );
+}

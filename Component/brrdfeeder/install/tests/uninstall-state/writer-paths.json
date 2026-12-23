@@ -836,6 +836,18 @@
     "range 0 .. self": 2,
     "range [ .. length": 1
   },
+  "Component/aviary/engine/src/g2_input.rs": {
+    "binding str = \"bad_radiotap_header\"": 1,
+    "call ) . ok_or (\"truncated\")": 1,
+    "call Err (\"bad_fcs\")": 1,
+    "call frame . get (.. n)": 1,
+    "call frame . len ()": 1,
+    "call trust . is_trusted ()": 1,
+    "call { (ClockTrust :: Trusted, \"gps\")": 1,
+    "call { (ClockTrust :: Untrusted, \"system\")": 1,
+    "range ( .. n": 1,
+    "range , .. ]": 1
+  },
   "Component/aviary/engine/src/heartbeat.rs": {
     "array [ RadioCapability { role : \"wifi_monitor\" . to_string ( ) , device_alias : iface . to_string ( ) , coverage_class , driver_name : read_driver_name ( iface ) , telemetry_features : telemetry_features_for ( coverage_class ) , } ]": 1,
     "array [ serde ( default , skip_serializing_if = \"Option::is_none\" ) ]": 27,
@@ -1681,7 +1693,7 @@
     "call libc :: send (fd . as_raw_fd ( ), bytes . as_ptr ( ) . cast ( ), bytes . len ( ), libc :: MSG_NOSIGNAL)": 1,
     "call matches . len ()": 1,
     "call name . strip_prefix (\"hci\")": 1,
-    "call out . push (Advertisement { ad : ad . to_vec ( ) , addr , rssi : i32 :: from ( rssi ) , meta , })": 1,
+    "call out . push (Advertisement { ad : ad . to_vec ( ) , addr , rssi : i32 :: from ( rssi ) , meta , controller , })": 1,
     "call p . len ()": 2,
     "call packet . get (.. 2)": 2,
     "call packet . get (cursor + header_len .. end)": 1,

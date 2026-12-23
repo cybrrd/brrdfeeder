@@ -132,14 +132,14 @@ fn hex_bytes(h: &str) -> Vec<u8> {
         .collect()
 }
 
-fn score(tally: &mut Tally, id: &str, observed: Option<Observed>, want: Option<Value>) {
+fn score(outcome: &mut Outcome, id: &str, observed: Option<Observed>, want: Option<Value>) {
     match (observed, want) {
-        (None, _) => tally.absent += 1,
-        (Some(Observed::Value(got)), Some(want)) if same(&got, &want) => tally.pass += 1,
-        (Some(Observed::NoValue), None) => tally.pass += 1,
+        (None, _) => outcome.absent += 1,
+        (Some(Observed::Value(got)), Some(want)) if same(&got, &want) => outcome.pass += 1,
+        (Some(Observed::NoValue), None) => outcome.pass += 1,
         (Some(got), want) => {
-            tally.fail += 1;
-            tally
+            outcome.fail += 1;
+            outcome
                 .failures
                 .push(format!("{id}: got {got:?}, want {want:?}"));
         }
@@ -154,7 +154,7 @@ fn same(a: &Value, b: &Value) -> bool {
 }
 
 #[derive(Default)]
-struct Tally {
+struct Outcome {
     pass: usize,
     fail: usize,
     absent: usize,
@@ -162,7 +162,7 @@ struct Tally {
     failures: Vec<String>,
 }
 
-fn verdict(t: &Tally) -> &'static str {
+fn verdict(t: &Outcome) -> &'static str {
     if t.pass + t.fail == 0 {
         "absent"
     } else if t.fail == 0 && t.absent == 0 {
@@ -176,7 +176,7 @@ fn verdict(t: &Tally) -> &'static str {
 
 #[test]
 fn decoder_matches_preregistered_predictions() {
-    let mut tallies: BTreeMap<String, Tally> = BTreeMap::new();
+    let mut outcomes: BTreeMap<String, Outcome> = BTreeMap::new();
     let mut vectors = 0;
     for line in source("messages.jsonl", VECTORS)
         .lines()
@@ -193,15 +193,15 @@ fn decoder_matches_preregistered_predictions() {
             .collect();
         let pack = decode_single_message(&bytes).expect("25-byte message decodes structurally");
         for (field, expected) in v["fields"].as_object().expect("fields") {
-            let tally = tallies.entry(field.clone()).or_default();
+            let outcome = outcomes.entry(field.clone()).or_default();
             let want = expected_value(field, expected);
             match (observe(&pack, field, &bytes, false), want) {
-                (None, _) => tally.absent += 1,
-                (Some(Observed::Value(got)), Some(want)) if same(&got, &want) => tally.pass += 1,
-                (Some(Observed::NoValue), None) => tally.pass += 1,
+                (None, _) => outcome.absent += 1,
+                (Some(Observed::Value(got)), Some(want)) if same(&got, &want) => outcome.pass += 1,
+                (Some(Observed::NoValue), None) => outcome.pass += 1,
                 (Some(got), want) => {
-                    tally.fail += 1;
-                    tally
+                    outcome.fail += 1;
+                    outcome
                         .failures
                         .push(format!("{id}: got {got:?}, want {want:?}"));
                 }
@@ -209,7 +209,7 @@ fn decoder_matches_preregistered_predictions() {
             // G2 requires the raw value and the explicit state; today's decoder reports neither.
             let g2 = false;
             if g2 {
-                tally.g2_pass += 1;
+                outcome.g2_pass += 1;
             }
         }
     }
@@ -217,13 +217,13 @@ fn decoder_matches_preregistered_predictions() {
     let predictions: Value = serde_json::from_str(&source("predictions-core.json", PREDICTIONS))
         .expect("predictions JSON");
     let predicted = predictions["value"].as_object().expect("value predictions");
-    println!("conformance: {vectors} vectors, {} fields", tallies.len());
+    println!("conformance: {vectors} vectors, {} fields", outcomes.len());
     println!(
         "{:18} {:>4} {:>4} {:>6} {:>4}  {:8} {:8}",
         "field", "pass", "fail", "absent", "g2", "actual", "predicted"
     );
     let mut mismatches = Vec::new();
-    for (field, t) in &tallies {
+    for (field, t) in &outcomes {
         let actual = verdict(t);
         let want = predicted
             .get(field)
@@ -246,7 +246,7 @@ fn decoder_matches_preregistered_predictions() {
             ));
         }
     }
-    let seen: BTreeSet<&String> = tallies.keys().collect();
+    let seen: BTreeSet<&String> = outcomes.keys().collect();
     for field in predicted.keys() {
         if !seen.contains(field) {
             mismatches.push(format!("{field}: predicted but no vector covers it"));
@@ -261,8 +261,8 @@ fn decoder_matches_preregistered_predictions() {
 
 #[test]
 fn packs_match_preregistered_predictions() {
-    let mut pack_fields: BTreeMap<String, Tally> = BTreeMap::new();
-    let mut pack_messages: BTreeMap<String, Tally> = BTreeMap::new();
+    let mut pack_fields: BTreeMap<String, Outcome> = BTreeMap::new();
+    let mut pack_messages: BTreeMap<String, Outcome> = BTreeMap::new();
     let mut packs = 0;
     for line in source("packs.jsonl", PACKS)
         .lines()
@@ -276,32 +276,32 @@ fn packs_match_preregistered_predictions() {
         let id = v["id"].as_str().expect("id");
         let decoded = decode_message_pack_strict(&hex_bytes(v["hex"].as_str().expect("hex")));
         for field in v["fields"].as_object().expect("fields").keys() {
-            let tally = pack_fields.entry(field.clone()).or_default();
+            let outcome = pack_fields.entry(field.clone()).or_default();
             if field == "F-PACK-MESSAGES" && decoded.is_err() {
-                tally.fail += 1;
-                tally
+                outcome.fail += 1;
+                outcome
                     .failures
                     .push(format!("{id}: frame rejected, messages not kept"));
             } else {
-                tally.absent += 1;
+                outcome.absent += 1;
             }
         }
         for m in v["messages"].as_array().expect("messages") {
             let bytes = hex_bytes(m["hex"].as_str().expect("message hex"));
             let mid = format!("{id}#{}", m["index"]);
             for (field, expected) in m["fields"].as_object().expect("message fields") {
-                let tally = pack_messages.entry(field.clone()).or_default();
+                let outcome = pack_messages.entry(field.clone()).or_default();
                 let want = expected_value(field, expected);
                 let observed = match &decoded {
                     Ok(pack) => observe(pack, field, &bytes, true),
                     Err(_) if EXPOSED.contains(&field.as_str()) && field != "F-AUN-TYPE" => {
-                        tally.fail += 1;
-                        tally.failures.push(format!("{mid}: frame rejected"));
+                        outcome.fail += 1;
+                        outcome.failures.push(format!("{mid}: frame rejected"));
                         continue;
                     }
                     Err(_) => None,
                 };
-                score(tally, &mid, observed, want);
+                score(outcome, &mid, observed, want);
             }
         }
     }
@@ -315,11 +315,11 @@ fn packs_match_preregistered_predictions() {
         .expect("pack_messages");
     println!("packs: {packs} vectors");
     let mut mismatches = Vec::new();
-    for (label, tallies, wants) in [
+    for (label, outcomes, wants) in [
         ("pack", &pack_fields, want_fields),
         ("in-pack", &pack_messages, want_messages),
     ] {
-        for (field, t) in tallies {
+        for (field, t) in outcomes {
             let actual = verdict(t);
             let want = wants.get(field).and_then(Value::as_str).unwrap_or("absent");
             println!(

@@ -48,14 +48,14 @@ const NOT_REPORTED: &[&str] = &[
 ];
 
 #[derive(Default)]
-struct Tally {
+struct Outcome {
     pass: usize,
     fail: usize,
     absent: usize,
     failures: Vec<String>,
 }
 
-impl Tally {
+impl Outcome {
     fn score(&mut self, ok: bool, why: String) {
         if ok {
             self.pass += 1;
@@ -120,8 +120,8 @@ fn marked(row: &str, record: &Value) -> bool {
 
 #[test]
 fn transports_match_preregistered_predictions() {
-    let mut rows: BTreeMap<String, Tally> = BTreeMap::new();
-    let mut rules: BTreeMap<String, Tally> = BTreeMap::new();
+    let mut rows: BTreeMap<String, Outcome> = BTreeMap::new();
+    let mut rules: BTreeMap<String, Outcome> = BTreeMap::new();
     let mut frames = 0;
     for line in source("transports.jsonl", VECTORS)
         .lines()
@@ -157,20 +157,20 @@ fn transports_match_preregistered_predictions() {
             let conforming = f["conforming"].as_bool().expect("conforming");
 
             for (row, r) in f["rows"].as_object().expect("rows") {
-                let tally = rows.entry(row.clone()).or_default();
+                let outcome = rows.entry(row.clone()).or_default();
                 if NOT_REPORTED.contains(&row.as_str()) {
-                    tally.absent += 1;
+                    outcome.absent += 1;
                     continue;
                 }
                 match &record {
-                    None => tally.score(false, format!("{id}: no record")),
+                    None => outcome.score(false, format!("{id}: no record")),
                     Some(rec) if conforming => {
-                        tally.score(
+                        outcome.score(
                             reported_right(row, &r["value"], rec),
                             format!("{id}: wrong value, want {}", r["value"]),
                         );
                     }
-                    Some(rec) => tally.score(
+                    Some(rec) => outcome.score(
                         marked(row, rec),
                         format!("{id}: accepted without marking the deviation"),
                     ),
@@ -209,11 +209,11 @@ fn transports_match_preregistered_predictions() {
         rows.len(),
         rules.len()
     );
-    for (section, tallies) in [("rows", &rows), ("rules", &rules)] {
+    for (section, outcomes) in [("rows", &rows), ("rules", &rules)] {
         let wants = predictions[section]
             .as_object()
             .expect("predictions section");
-        for (name, t) in tallies {
+        for (name, t) in outcomes {
             let (actual, want) = (
                 t.verdict(),
                 wants.get(name).and_then(Value::as_str).unwrap_or("(none)"),
@@ -229,7 +229,7 @@ fn transports_match_preregistered_predictions() {
                 mismatches.push(format!("{name}: actual {actual}, predicted {want}"));
             }
         }
-        for name in wants.keys().filter(|n| !tallies.contains_key(*n)) {
+        for name in wants.keys().filter(|n| !outcomes.contains_key(*n)) {
             mismatches.push(format!("{name}: predicted but no vector covers it"));
         }
     }

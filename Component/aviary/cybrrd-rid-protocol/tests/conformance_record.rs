@@ -92,9 +92,9 @@ fn records_match_preregistered_predictions() {
         .collect();
     assert!(!systems.is_empty(), "no System vector with a position");
 
-    let mut tallies: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut outcomes: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut score = |rule, ok| {
-        let t = tallies.entry(rule).or_default();
+        let t = outcomes.entry(rule).or_default();
         if ok {
             t.0 += 1;
         } else {
@@ -159,7 +159,7 @@ fn records_match_preregistered_predictions() {
     let mut mismatches = Vec::new();
     println!("record rules over {records} records");
     for (rule, want) in wants {
-        let (pass, fail) = tallies.get(rule.as_str()).copied().unwrap_or_default();
+        let (pass, fail) = outcomes.get(rule.as_str()).copied().unwrap_or_default();
         let actual = match (pass, fail) {
             (0, 0) => "untested",
             (_, 0) => "pass",
@@ -171,7 +171,7 @@ fn records_match_preregistered_predictions() {
             mismatches.push(format!("{rule}: actual {actual}, predicted {want}"));
         }
     }
-    for rule in tallies.keys().filter(|r| !wants.contains_key(**r)) {
+    for rule in outcomes.keys().filter(|r| !wants.contains_key(**r)) {
         mismatches.push(format!("{rule}: scored but not predicted"));
     }
     assert!(

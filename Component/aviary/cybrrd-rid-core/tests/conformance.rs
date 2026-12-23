@@ -246,6 +246,29 @@ fn complete(message: &[u8]) -> BTreeMap<&'static str, Value> {
             ("F-OID-ID", text_field(&o.id)),
             ("F-OID-RESERVED", coded(o.reserved)),
         ]),
+        Body::System(s) => {
+            let mut class =
+                json!({"raw": s.ua_classification.raw, "state": s.ua_classification.state.name()});
+            if let Some(eu) = s.ua_classification.eu {
+                class["category"] = eu.category.raw.into();
+                class["class_code"] = eu.class.raw.into();
+            }
+            out.extend([
+                ("F-SYS-RESERVED", coded(s.flags_reserved)),
+                ("F-SYS-CLASSTYPE", coded(s.classification_type)),
+                ("F-SYS-OPLOCTYPE", coded(s.operator_location_type)),
+                ("F-SYS-OPLAT", scaled(s.operator_latitude)),
+                ("F-SYS-OPLON", scaled(s.operator_longitude)),
+                ("F-SYS-AREACOUNT", counted(s.area_count)),
+                ("F-SYS-AREARADIUS", scaled(s.area_radius)),
+                ("F-SYS-AREACEIL", scaled(s.area_ceiling)),
+                ("F-SYS-AREAFLOOR", scaled(s.area_floor)),
+                ("F-SYS-UACLASS", class),
+                ("F-SYS-OPALT", scaled(s.operator_altitude)),
+                ("F-SYS-TIMESTAMP", instant(s.timestamp)),
+                ("F-SYS-RESERVEDEND", coded(s.reserved)),
+            ]);
+        }
         Body::Other => {}
     }
     out

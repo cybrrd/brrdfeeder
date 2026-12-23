@@ -262,6 +262,45 @@ pub struct OperatorId<'a> {
     pub reserved: Code<u32>,
 }
 
+/// The aircraft classification byte of the System message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UaClassification {
+    pub raw: u8,
+    pub state: FieldState,
+    /// European category and class, present when the classification type says the byte holds them.
+    pub eu: Option<EuClassification>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EuClassification {
+    pub category: Code,
+    pub class: Code,
+}
+
+/// Message type 4.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct System {
+    pub flags_reserved: Code,
+    pub classification_type: Code,
+    pub operator_location_type: Code,
+    /// Degrees, WGS-84.
+    pub operator_latitude: Number<i32>,
+    /// Degrees, WGS-84.
+    pub operator_longitude: Number<i32>,
+    pub area_count: Code<u16>,
+    /// Metres.
+    pub area_radius: Number<u8>,
+    /// Metres above the WGS-84 ellipsoid.
+    pub area_ceiling: Number<u16>,
+    /// Metres above the WGS-84 ellipsoid.
+    pub area_floor: Number<u16>,
+    pub ua_classification: UaClassification,
+    /// Metres above the WGS-84 ellipsoid.
+    pub operator_altitude: Number<u16>,
+    pub timestamp: Timestamp,
+    pub reserved: Code,
+}
+
 /// The part of a message its type gives meaning to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Body<'a> {
@@ -270,6 +309,7 @@ pub enum Body<'a> {
     AuthenticationPage0(AuthenticationPage0<'a>),
     AuthenticationPage(AuthenticationPage<'a>),
     SelfId(SelfIdText<'a>),
+    System(System),
     OperatorId(OperatorId<'a>),
     /// No single-message layout for this type: read the raw bytes.
     Other,
@@ -311,6 +351,7 @@ pub fn decode_message(raw: &[u8; MESSAGE_LEN]) -> Message<'_> {
             2 if low(raw[1]) == 0 => Body::AuthenticationPage0(authentication_page0(raw)),
             2 => Body::AuthenticationPage(authentication_page(raw)),
             3 => Body::SelfId(self_id(raw)),
+            4 => Body::System(system(raw)),
             5 => Body::OperatorId(operator_id(raw)),
             _ => Body::Other,
         },
@@ -501,6 +542,53 @@ fn listed_or_private(raw: u8, last: u8) -> FieldState {
     match raw {
         201.. => FieldState::Private,
         _ => listed_or_reserved(raw, last),
+    }
+}
+
+fn system(m: &[u8; MESSAGE_LEN]) -> System {
+    let classification_type = m[1] >> 2 & 0b111;
+    let location_type = m[1] & 0b11;
+    let (operator_latitude, operator_longitude) = position(m, 2);
+    System {
+        flags_reserved: reserved(m[1] >> 5),
+        classification_type: code(
+            classification_type,
+            listed_or_reserved(classification_type, 1),
+        ),
+        operator_location_type: code(
+            location_type,
+            match location_type {
+                0..=2 => FieldState::Value,
+                _ => FieldState::Undefined,
+            },
+        ),
+        operator_latitude,
+        operator_longitude,
+        area_count: code(u16_at(m, 10), FieldState::Value),
+        area_radius: number(m[12], FieldState::Value, f64::from(m[12]) * 10.0),
+        area_ceiling: altitude(u16_at(m, 13)),
+        area_floor: altitude(u16_at(m, 15)),
+        ua_classification: ua_classification(m[17], classification_type),
+        operator_altitude: altitude(u16_at(m, 18)),
+        timestamp: timestamp(m, 20),
+        reserved: reserved(m[24]),
+    }
+}
+
+fn ua_classification(raw: u8, classification_type: u8) -> UaClassification {
+    let eu = (classification_type == 1).then(|| EuClassification {
+        category: code(high(raw), listed_or_reserved(high(raw), 3)),
+        class: code(low(raw), listed_or_reserved(low(raw), 7)),
+    });
+    UaClassification {
+        raw,
+        // Any other classification type requires the byte to be zero.
+        state: if eu.is_some() || raw == 0 {
+            FieldState::Value
+        } else {
+            FieldState::Nonconforming
+        },
+        eu,
     }
 }
 

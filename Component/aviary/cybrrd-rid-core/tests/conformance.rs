@@ -17,7 +17,7 @@
 //! see a defect it was told about fails here.
 
 use cybrrd_rid_core::message::{
-    decode_message, Body, Code, FieldState, HourTimestamp, Id, Number, Text,
+    decode_message, Body, Code, FieldState, HourTimestamp, Id, Number, Text, Timestamp,
 };
 use cybrrd_rid_core::{decode_message_pack_strict, decode_single_message, RidPack};
 use serde_json::{json, Value};
@@ -134,6 +134,10 @@ fn scaled<R: Copy + Into<i64>>(n: Number<R>) -> Value {
     out
 }
 
+fn instant(t: Timestamp) -> Value {
+    json!({"raw": t.raw, "state": t.state.name(), "unix_seconds": t.unix_seconds})
+}
+
 fn tenths(t: HourTimestamp) -> Value {
     let mut out = json!({"raw": t.raw, "state": t.state.name()});
     if let Some(tenths) = t.tenths_since_hour {
@@ -144,6 +148,10 @@ fn tenths(t: HourTimestamp) -> Value {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn opaque(bytes: &[u8]) -> Value {
+    json!({"raw_hex": hex(bytes), "state": FieldState::Value.name()})
 }
 
 fn text_field(t: &Text) -> Value {
@@ -214,6 +222,20 @@ fn complete(message: &[u8]) -> BTreeMap<&'static str, Value> {
             ("F-LOC-TSRESERVED", coded(l.timestamp_reserved)),
             ("F-LOC-TSACC", scaled(l.timestamp_accuracy)),
             ("F-LOC-RESERVED", coded(l.reserved)),
+        ]),
+        Body::AuthenticationPage0(a) => out.extend([
+            ("F-AU0-TYPE", coded(a.auth_type)),
+            ("F-AU0-PAGE", counted(a.page)),
+            ("F-AU0-RESERVED", coded(a.reserved)),
+            ("F-AU0-LASTPAGE", counted(a.last_page_index)),
+            ("F-AU0-LENGTH", counted(a.length)),
+            ("F-AU0-TIMESTAMP", instant(a.timestamp)),
+            ("F-AU0-DATA", opaque(a.data)),
+        ]),
+        Body::AuthenticationPage(a) => out.extend([
+            ("F-AUN-TYPE", coded(a.auth_type)),
+            ("F-AUN-PAGE", counted(a.page)),
+            ("F-AUN-DATA", opaque(a.data)),
         ]),
         Body::Other => {}
     }

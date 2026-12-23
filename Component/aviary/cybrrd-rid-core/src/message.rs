@@ -71,6 +71,15 @@ pub struct Number<R> {
     pub value: Option<f64>,
 }
 
+/// Seconds since 2019-01-01T00:00:00Z.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timestamp {
+    pub raw: u32,
+    pub state: FieldState,
+    /// The same instant as Unix time.
+    pub unix_seconds: u64,
+}
+
 /// Tenths of a second since an hour the message does not name. Resolving the hour needs a trusted
 /// reception time, so a usable reading is [`FieldState::Unresolved`] here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,11 +225,34 @@ pub struct Location {
     pub reserved: Code,
 }
 
+/// Message type 2, page 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthenticationPage0<'a> {
+    pub auth_type: Code,
+    pub page: Code,
+    pub reserved: Code,
+    pub last_page_index: Code,
+    /// Bytes of authentication data over all pages.
+    pub length: Code,
+    pub timestamp: Timestamp,
+    pub data: &'a [u8],
+}
+
+/// Message type 2, pages 1 to 15.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthenticationPage<'a> {
+    pub auth_type: Code,
+    pub page: Code,
+    pub data: &'a [u8],
+}
+
 /// The part of a message its type gives meaning to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Body<'a> {
     BasicId(BasicId<'a>),
     Location(Location),
+    AuthenticationPage0(AuthenticationPage0<'a>),
+    AuthenticationPage(AuthenticationPage<'a>),
     /// No single-message layout for this type: read the raw bytes.
     Other,
 }
@@ -258,6 +290,8 @@ pub fn decode_message(raw: &[u8; MESSAGE_LEN]) -> Message<'_> {
         body: match message_type {
             0 => Body::BasicId(basic_id(raw)),
             1 => Body::Location(location(raw)),
+            2 if low(raw[1]) == 0 => Body::AuthenticationPage0(authentication_page0(raw)),
+            2 => Body::AuthenticationPage(authentication_page(raw)),
             _ => Body::Other,
         },
     }
@@ -395,6 +429,38 @@ fn accuracy_code(raw: u8, last: u8) -> Code {
     )
 }
 
+fn auth_type(m: &[u8; MESSAGE_LEN]) -> Code {
+    let raw = high(m[1]);
+    code(
+        raw,
+        match raw {
+            0..=5 => FieldState::Value,
+            6..=9 => FieldState::Reserved,
+            _ => FieldState::Private,
+        },
+    )
+}
+
+fn authentication_page0(m: &[u8; MESSAGE_LEN]) -> AuthenticationPage0<'_> {
+    AuthenticationPage0 {
+        auth_type: auth_type(m),
+        page: code(low(m[1]), FieldState::Value),
+        reserved: reserved(high(m[2])),
+        last_page_index: code(low(m[2]), FieldState::Value),
+        length: code(m[3], FieldState::Value),
+        timestamp: timestamp(m, 4),
+        data: &m[8..],
+    }
+}
+
+fn authentication_page(m: &[u8; MESSAGE_LEN]) -> AuthenticationPage<'_> {
+    AuthenticationPage {
+        auth_type: auth_type(m),
+        page: code(low(m[1]), FieldState::Value),
+        data: &m[2..],
+    }
+}
+
 const fn high(byte: u8) -> u8 {
     byte >> 4
 }
@@ -487,4 +553,13 @@ fn degrees(raw: i32, limit: u32) -> Number<i32> {
         FieldState::OutOfRange
     };
     number(raw, state, f64::from(raw) / 1e7)
+}
+
+fn timestamp(m: &[u8; MESSAGE_LEN], at: usize) -> Timestamp {
+    let raw = u32_at(m, at);
+    Timestamp {
+        raw,
+        state: FieldState::Value,
+        unix_seconds: ASTM_EPOCH_UNIX + u64::from(raw),
+    }
 }

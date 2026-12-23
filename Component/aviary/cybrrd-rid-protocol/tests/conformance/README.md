@@ -9,9 +9,14 @@ Read the printed table to see where it does not.
 | Test | What it scores | Vectors | Predictions |
 |---|---|---|---|
 | `cybrrd-rid-core/tests/conformance.rs` | every message field, and Message Packs | `messages.jsonl`, `packs.jsonl` | `predictions.json` |
+| `cybrrd-rid-core/tests/message_fields.rs` | every code of every list and both sides of every limit, beyond the vectors | none | none |
 | `cybrrd-rid-protocol/tests/conformance_transport.rs` | Wi-Fi Beacon, NAN, Bluetooth 4 and 5 framing | `transports.jsonl` | `predictions.json` |
 | `cybrrd-rid-protocol/tests/conformance_record.rs` | the record as a whole: reception time, raw frame, identity, version stamp, operator position | `transports.jsonl` | `predictions-record.json` |
 | `cybrrd-rid-protocol/tests/never_panics.rs` | no bytes from the air may crash the decoder | all of the above, damaged at random | none |
+
+Message fields are scored three ways. `value` and `g2` score `message::decode_message`, the complete decode: is the
+decoded value right, and are raw value, state and decoded value all present and right. `flat` scores the older merged
+output, which the engine still uses. Vectors a field is predicted to fail at `g2` are named in `g2_failures`.
 
 Run, from `Component/aviary`:
 

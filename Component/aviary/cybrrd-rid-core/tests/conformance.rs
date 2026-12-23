@@ -6,17 +6,20 @@
 //! independent reference implementation opendroneid-core-c (Apache-2.0, pinned commit in the
 //! vector header), and carry the expected raw value, state and decoded value of every field by
 //! register field ID. This test maps what the decoder reports onto those field IDs and scores each
-//! field at two levels:
+//! field three times:
 //!
-//! * value: is the decoded value right wherever the decoder gives one;
-//! * g2: are raw value, state and decoded value all present and right (TGN-001 G2 Maximal).
+//! * value: is the decoded value from `decode_message` right wherever it gives one;
+//! * g2: are raw value, state and decoded value all present and right (TGN-001 G2 Maximal);
+//! * flat: the value level again, for the older merged output (`decode_single_message`).
 //!
-//! The outcome must equal `tests/conformance/predictions.json`, which was committed before this
-//! test first ran. A harness that cannot see a defect it was told about fails here.
+//! The outcome must equal `tests/conformance/predictions.json`. Its first version was committed before
+//! this test first ran, and a prediction changes only together with the decoder. A harness that cannot
+//! see a defect it was told about fails here.
 
+use cybrrd_rid_core::message::{decode_message, Body, Code, FieldState, Id, Text};
 use cybrrd_rid_core::{decode_message_pack_strict, decode_single_message, RidPack};
-use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 const VECTORS: &str = include_str!("conformance/vectors/messages.jsonl");
 const PACKS: &str = include_str!("conformance/vectors/packs.jsonl");
@@ -64,7 +67,7 @@ enum Observed {
     NoValue,
 }
 
-/// Today's decoder output mapped to register field IDs. `None` means the decoder does not
+/// The merged decoder output mapped to register field IDs. `None` means the decoder does not
 /// report the field at all.
 fn observe(pack: &RidPack, field: &str, message: &[u8], in_pack: bool) -> Option<Observed> {
     let text =
@@ -109,6 +112,99 @@ fn observe(pack: &RidPack, field: &str, message: &[u8], in_pack: bool) -> Option
         "F-SYS-OPALT" => num(pack.operator_pos.and_then(|p| p.alt_m).map(f64::from)),
         "F-OID-ID" => text(pack.operator_id.as_deref()),
         _ => None,
+    }
+}
+
+fn coded<R: Copy + Into<u64>>(c: Code<R>) -> Value {
+    json!({"raw": c.raw.into(), "state": c.state.name()})
+}
+
+/// A code that is its own value, such as a count.
+fn counted<R: Copy + Into<u64>>(c: Code<R>) -> Value {
+    json!({"raw": c.raw.into(), "state": c.state.name(), "value": c.raw.into()})
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn text_field(t: &Text) -> Value {
+    let mut out = json!({"raw_hex": hex(t.raw), "state": t.state.name()});
+    if t.value.is_some() {
+        out["value"] = t.chars().collect::<String>().into();
+    }
+    if t.data_after_null {
+        out["data_after_null"] = true.into();
+    }
+    if t.non_ascii {
+        out["non_ascii"] = true.into();
+    }
+    out
+}
+
+/// Everything `decode_message` reports, by register field ID, in the form the vectors use.
+fn complete(message: &[u8]) -> BTreeMap<&'static str, Value> {
+    let bytes = message.try_into().expect("25 bytes");
+    let m = decode_message(bytes);
+    assert_eq!(m.raw, bytes, "the raw message is kept");
+    let mut out = BTreeMap::from([
+        ("F-HDR-TYPE", coded(m.message_type)),
+        ("F-HDR-VERSION", counted(m.protocol_version)),
+    ]);
+    match m.body {
+        Body::BasicId(b) => {
+            let mut id = match b.uas_id.id {
+                Id::Text(t) => text_field(&t),
+                _ => json!({"raw_hex": hex(b.uas_id.raw), "state": b.uas_id.state.name()}),
+            };
+            assert_eq!(id["raw_hex"], hex(b.uas_id.raw));
+            assert_eq!(id["state"], b.uas_id.state.name());
+            match b.uas_id.id {
+                Id::Uuid(u) => id["uuid"] = u.to_string().into(),
+                Id::Session { kind, id: session } => {
+                    id["session_id_type"] = kind.into();
+                    id["session_id_hex"] = hex(session).into();
+                }
+                Id::Text(_) | Id::None | Id::Undefined => {}
+            }
+            out.extend([
+                ("F-BID-IDTYPE", coded(b.id_type)),
+                ("F-BID-UATYPE", coded(b.ua_type)),
+                ("F-BID-UASID", id),
+                ("F-BID-RESERVED", coded(b.reserved)),
+            ]);
+        }
+        Body::Other => {}
+    }
+    out
+}
+
+/// Raw value, state and everything decoded: the same entries, no more and no fewer. Whole numbers and
+/// text must be identical; a decoded fraction may differ by a rounding step.
+fn identical(got: &Value, want: &Value) -> bool {
+    let (Some(got), Some(want)) = (got.as_object(), want.as_object()) else {
+        return false;
+    };
+    got.len() == want.len()
+        && want.iter().all(|(key, w)| match (got.get(key), w) {
+            (Some(g), w) if w.is_f64() || g.is_f64() => match (g.as_f64(), w.as_f64()) {
+                (Some(g), Some(w)) => (g - w).abs() <= 1e-9,
+                _ => false,
+            },
+            (g, w) => g == Some(w),
+        })
+}
+
+/// The decoded value of a field as `complete` or a vector writes it: what the code stands for, or the
+/// code itself where the code is the information. `None` when the state says there is no value.
+fn decoded_value(field: &str, report: &Value) -> Option<Value> {
+    let get = |k: &str| report.get(k).cloned();
+    match field {
+        "F-AU0-TIMESTAMP" | "F-SYS-TIMESTAMP" => get("unix_seconds"),
+        "F-LOC-TIMESTAMP" => get("tenths_since_hour"),
+        _ => expected_value(field, report).or_else(|| {
+            (report["state"] == "value").then(|| get("raw").or_else(|| get("raw_hex")))?
+        }),
     }
 }
 
@@ -160,6 +256,7 @@ struct Outcome {
     absent: usize,
     g2_pass: usize,
     failures: Vec<String>,
+    g2_failures: Vec<String>,
 }
 
 fn verdict(t: &Outcome) -> &'static str {
@@ -177,6 +274,7 @@ fn verdict(t: &Outcome) -> &'static str {
 #[test]
 fn decoder_matches_preregistered_predictions() {
     let mut outcomes: BTreeMap<String, Outcome> = BTreeMap::new();
+    let mut flat: BTreeMap<String, Outcome> = BTreeMap::new();
     let mut vectors = 0;
     for line in source("messages.jsonl", VECTORS)
         .lines()
@@ -192,64 +290,102 @@ fn decoder_matches_preregistered_predictions() {
             .map(|i| u8::from_str_radix(&v["hex"].as_str().unwrap()[2 * i..2 * i + 2], 16).unwrap())
             .collect();
         let pack = decode_single_message(&bytes).expect("25-byte message decodes structurally");
+        let reported = complete(&bytes);
         for (field, expected) in v["fields"].as_object().expect("fields") {
+            let merged = flat.entry(field.clone()).or_default();
+            score(
+                merged,
+                &id,
+                observe(&pack, field, &bytes, false),
+                expected_value(field, expected),
+            );
             let outcome = outcomes.entry(field.clone()).or_default();
-            let want = expected_value(field, expected);
-            match (observe(&pack, field, &bytes, false), want) {
-                (None, _) => outcome.absent += 1,
-                (Some(Observed::Value(got)), Some(want)) if same(&got, &want) => outcome.pass += 1,
-                (Some(Observed::NoValue), None) => outcome.pass += 1,
-                (Some(got), want) => {
-                    outcome.fail += 1;
-                    outcome
-                        .failures
-                        .push(format!("{id}: got {got:?}, want {want:?}"));
-                }
+            let report = reported.get(field.as_str());
+            let observed =
+                report.map(|r| decoded_value(field, r).map_or(Observed::NoValue, Observed::Value));
+            score(outcome, &id, observed, decoded_value(field, expected));
+            match report {
+                Some(r) if identical(r, expected) => outcome.g2_pass += 1,
+                Some(r) => outcome
+                    .g2_failures
+                    .push(format!("{id}: got {r}, want {expected}")),
+                None => {}
             }
-            // G2 requires the raw value and the explicit state; today's decoder reports neither.
-            let g2 = false;
-            if g2 {
-                outcome.g2_pass += 1;
-            }
+        }
+        for field in reported.keys() {
+            assert!(
+                v["fields"].get(field).is_some(),
+                "{id}: {field} reported, but the message does not hold it"
+            );
         }
     }
 
     let predictions: Value = serde_json::from_str(&source("predictions-core.json", PREDICTIONS))
         .expect("predictions JSON");
-    let predicted = predictions["value"].as_object().expect("value predictions");
     println!("conformance: {vectors} vectors, {} fields", outcomes.len());
     println!(
-        "{:18} {:>4} {:>4} {:>6} {:>4}  {:8} {:8}",
-        "field", "pass", "fail", "absent", "g2", "actual", "predicted"
+        "{:18} {:>4} {:>4} {:>6} {:>4}  {:8} {:8} {:8}",
+        "field", "pass", "fail", "absent", "g2", "value", "g2", "flat"
     );
     let mut mismatches = Vec::new();
     for (field, t) in &outcomes {
-        let actual = verdict(t);
-        let want = predicted
-            .get(field)
-            .and_then(Value::as_str)
-            .unwrap_or("(none)");
+        let g2 = match t.g2_pass {
+            0 if t.g2_failures.is_empty() => "absent",
+            0 => "fail",
+            _ if t.g2_failures.is_empty() => "pass",
+            _ => "partial",
+        };
+        let merged = &flat[field];
         println!(
-            "{field:18} {:>4} {:>4} {:>6} {:>4}  {actual:8} {want:8}",
-            t.pass, t.fail, t.absent, t.g2_pass
+            "{field:18} {:>4} {:>4} {:>6} {:>4}  {:8} {g2:8} {:8}",
+            t.pass,
+            t.fail,
+            t.absent,
+            t.g2_pass,
+            verdict(t),
+            verdict(merged)
         );
-        for f in &t.failures {
+        for f in t.failures.iter().chain(&t.g2_failures) {
             println!("    {f}");
         }
-        if actual != want {
-            mismatches.push(format!("{field}: actual {actual}, predicted {want}"));
+        for f in &merged.failures {
+            println!("    flat {f}");
         }
-        if t.g2_pass != 0 {
+        for (level, actual) in [("value", verdict(t)), ("g2", g2), ("flat", verdict(merged))] {
+            let want = predictions[level][field].as_str().unwrap_or("(none)");
+            if actual != want {
+                mismatches.push(format!(
+                    "{level} {field}: actual {actual}, predicted {want}"
+                ));
+            }
+        }
+        // "partial" alone would hide one more failure, so the vectors that fail are named.
+        let failing: Vec<&str> = t
+            .g2_failures
+            .iter()
+            .filter_map(|f| f.split(": ").next())
+            .collect();
+        let named: Vec<&str> = predictions["g2_failures"][field]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if failing != named {
             mismatches.push(format!(
-                "{field}: g2 passed {} time(s), predicted fail",
-                t.g2_pass
+                "g2 {field}: fails on {failing:?}, predicted {named:?}"
             ));
         }
     }
-    let seen: BTreeSet<&String> = outcomes.keys().collect();
-    for field in predicted.keys() {
-        if !seen.contains(field) {
-            mismatches.push(format!("{field}: predicted but no vector covers it"));
+    for level in ["value", "g2", "flat"] {
+        for field in predictions[level]
+            .as_object()
+            .expect("predictions by field")
+            .keys()
+        {
+            if !outcomes.contains_key(field) {
+                mismatches.push(format!(
+                    "{level} {field}: predicted but no vector covers it"
+                ));
+            }
         }
     }
     assert!(

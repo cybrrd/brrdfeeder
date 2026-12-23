@@ -5,6 +5,7 @@
 //! Random bytes alone are nearly always refused at the first check, so most inputs start from a real
 //! conformance vector and are then damaged: bytes overwritten, then cut short or extended.
 
+use cybrrd_rid_core::message::decode_message;
 use cybrrd_rid_core::{decode_message_pack, decode_message_pack_strict, decode_single_message};
 use cybrrd_rid_protocol::ble::{BleDecoder, BleMeta, BlePhy};
 use cybrrd_rid_protocol::router::ingest_frame;
@@ -82,6 +83,9 @@ proptest! {
         let _ = decode_message_pack(&b);
         let _ = decode_message_pack_strict(&b);
         let _ = decode_single_message(&b);
+        if let Some(m) = b.first_chunk() {
+            let _ = decode_message(m);
+        }
     }
 
     #[test]

@@ -3,6 +3,11 @@
 # SPDX-FileCopyrightText: 2026 Macawi LLC
 # Dependency provisioning ONLY. Tests themselves run offline.
 set -euo pipefail
+# run-policy-proofs.py reads the helper-5 source at this commit, which is on no branch. GitHub keeps every
+# pull request's head, so take it from #80 and check it is the expected one.
+helper5_base=15b835400eb5732f21ca663a244ad845bae7fda1
+git cat-file -e "$helper5_base^{commit}" 2>/dev/null || git fetch --no-tags origin refs/pull/80/head
+git cat-file -e "$helper5_base^{commit}"
 bash .github/scripts/setup-actionlint.sh
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \

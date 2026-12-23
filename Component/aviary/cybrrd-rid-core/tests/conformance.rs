@@ -16,7 +16,9 @@
 //! this test first ran, and a prediction changes only together with the decoder. A harness that cannot
 //! see a defect it was told about fails here.
 
-use cybrrd_rid_core::message::{decode_message, Body, Code, FieldState, Id, Text};
+use cybrrd_rid_core::message::{
+    decode_message, Body, Code, FieldState, HourTimestamp, Id, Number, Text,
+};
 use cybrrd_rid_core::{decode_message_pack_strict, decode_single_message, RidPack};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -124,6 +126,22 @@ fn counted<R: Copy + Into<u64>>(c: Code<R>) -> Value {
     json!({"raw": c.raw.into(), "state": c.state.name(), "value": c.raw.into()})
 }
 
+fn scaled<R: Copy + Into<i64>>(n: Number<R>) -> Value {
+    let mut out = json!({"raw": n.raw.into(), "state": n.state.name()});
+    if let Some(value) = n.value {
+        out["value"] = value.into();
+    }
+    out
+}
+
+fn tenths(t: HourTimestamp) -> Value {
+    let mut out = json!({"raw": t.raw, "state": t.state.name()});
+    if let Some(tenths) = t.tenths_since_hour {
+        out["tenths_since_hour"] = tenths.into();
+    }
+    out
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -174,6 +192,29 @@ fn complete(message: &[u8]) -> BTreeMap<&'static str, Value> {
                 ("F-BID-RESERVED", coded(b.reserved)),
             ]);
         }
+        Body::Location(l) => out.extend([
+            ("F-LOC-STATUS", counted(l.operational_status)),
+            ("F-LOC-FLAG-RESERVED", coded(l.flag_reserved)),
+            ("F-LOC-HEIGHTTYPE", coded(l.height_type)),
+            ("F-LOC-EWSEGMENT", coded(l.ew_segment)),
+            ("F-LOC-SPEEDMULT", coded(l.speed_multiplier)),
+            ("F-LOC-DIRECTION", scaled(l.direction)),
+            ("F-LOC-SPEED", scaled(l.speed)),
+            ("F-LOC-VSPEED", scaled(l.vertical_speed)),
+            ("F-LOC-LAT", scaled(l.latitude)),
+            ("F-LOC-LON", scaled(l.longitude)),
+            ("F-LOC-PRESSALT", scaled(l.pressure_altitude)),
+            ("F-LOC-GEOALT", scaled(l.geodetic_altitude)),
+            ("F-LOC-HEIGHT", scaled(l.height)),
+            ("F-LOC-VACC", coded(l.vertical_accuracy)),
+            ("F-LOC-HACC", coded(l.horizontal_accuracy)),
+            ("F-LOC-BACC", coded(l.baro_altitude_accuracy)),
+            ("F-LOC-SACC", coded(l.speed_accuracy)),
+            ("F-LOC-TIMESTAMP", tenths(l.timestamp)),
+            ("F-LOC-TSRESERVED", coded(l.timestamp_reserved)),
+            ("F-LOC-TSACC", scaled(l.timestamp_accuracy)),
+            ("F-LOC-RESERVED", coded(l.reserved)),
+        ]),
         Body::Other => {}
     }
     out

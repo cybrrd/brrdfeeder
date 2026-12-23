@@ -63,6 +63,23 @@ pub struct Code<R = u8> {
     pub state: FieldState,
 }
 
+/// A scaled number. `value` is absent when the code stands for no number.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Number<R> {
+    pub raw: R,
+    pub state: FieldState,
+    pub value: Option<f64>,
+}
+
+/// Tenths of a second since an hour the message does not name. Resolving the hour needs a trusted
+/// reception time, so a usable reading is [`FieldState::Unresolved`] here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HourTimestamp {
+    pub raw: u16,
+    pub state: FieldState,
+    pub tenths_since_hour: Option<u16>,
+}
+
 /// A null-padded ASCII field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Text<'a> {
@@ -161,10 +178,49 @@ pub struct BasicId<'a> {
     pub reserved: Code<u32>,
 }
 
+/// Message type 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Location {
+    pub operational_status: Code,
+    pub flag_reserved: Code,
+    /// 0 above take-off, 1 above ground.
+    pub height_type: Code,
+    /// 1 adds 180 to the direction code.
+    pub ew_segment: Code,
+    /// Which of the two speed scales is used.
+    pub speed_multiplier: Code,
+    /// Degrees clockwise from true north, along the ground track.
+    pub direction: Number<u8>,
+    /// Ground speed, m/s.
+    pub speed: Number<u8>,
+    /// m/s, positive up.
+    pub vertical_speed: Number<i8>,
+    /// Degrees, WGS-84.
+    pub latitude: Number<i32>,
+    /// Degrees, WGS-84.
+    pub longitude: Number<i32>,
+    /// Metres, barometric, uncorrected, against the standard atmosphere.
+    pub pressure_altitude: Number<u16>,
+    /// Metres above the WGS-84 ellipsoid, not mean sea level.
+    pub geodetic_altitude: Number<u16>,
+    /// Metres above take-off or ground, as `height_type` says.
+    pub height: Number<u16>,
+    pub vertical_accuracy: Code,
+    pub horizontal_accuracy: Code,
+    pub baro_altitude_accuracy: Code,
+    pub speed_accuracy: Code,
+    pub timestamp: HourTimestamp,
+    pub timestamp_reserved: Code,
+    /// Seconds.
+    pub timestamp_accuracy: Number<u8>,
+    pub reserved: Code,
+}
+
 /// The part of a message its type gives meaning to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Body<'a> {
     BasicId(BasicId<'a>),
+    Location(Location),
     /// No single-message layout for this type: read the raw bytes.
     Other,
 }
@@ -201,6 +257,7 @@ pub fn decode_message(raw: &[u8; MESSAGE_LEN]) -> Message<'_> {
         ),
         body: match message_type {
             0 => Body::BasicId(basic_id(raw)),
+            1 => Body::Location(location(raw)),
             _ => Body::Other,
         },
     }
@@ -250,12 +307,108 @@ fn uas_id(id_type: u8, raw: &[u8]) -> UasId<'_> {
     UasId { raw, state, id }
 }
 
+fn location(m: &[u8; MESSAGE_LEN]) -> Location {
+    let flags = m[1];
+    let status = high(flags);
+    let ew_segment = flags >> 1 & 1;
+    let multiplier = flags & 1;
+    let (latitude, longitude) = position(m, 5);
+    let timestamp = u16_at(m, 21);
+    let accuracy = low(m[23]);
+    Location {
+        operational_status: code(status, listed_or_reserved(status, 4)),
+        flag_reserved: reserved(flags >> 3 & 1),
+        height_type: code(flags >> 2 & 1, FieldState::Value),
+        ew_segment: code(ew_segment, FieldState::Value),
+        speed_multiplier: code(multiplier, FieldState::Value),
+        direction: direction(m[2], ew_segment),
+        speed: speed(m[3], multiplier),
+        vertical_speed: vertical_speed(m[4] as i8),
+        latitude,
+        longitude,
+        pressure_altitude: altitude(u16_at(m, 13)),
+        geodetic_altitude: altitude(u16_at(m, 15)),
+        height: altitude(u16_at(m, 17)),
+        vertical_accuracy: accuracy_code(high(m[19]), 6),
+        horizontal_accuracy: accuracy_code(low(m[19]), 12),
+        baro_altitude_accuracy: accuracy_code(high(m[20]), 6),
+        speed_accuracy: accuracy_code(low(m[20]), 4),
+        timestamp: HourTimestamp {
+            raw: timestamp,
+            state: match timestamp {
+                0..=36_000 => FieldState::Unresolved,
+                u16::MAX => FieldState::Unknown,
+                _ => FieldState::OutOfRange,
+            },
+            tenths_since_hour: (timestamp <= 36_000).then_some(timestamp),
+        },
+        timestamp_reserved: reserved(high(m[23])),
+        timestamp_accuracy: match accuracy {
+            0 => no_number(accuracy, FieldState::Unknown),
+            _ => number(accuracy, FieldState::Value, f64::from(accuracy) / 10.0),
+        },
+        reserved: reserved(m[24]),
+    }
+}
+
+fn direction(raw: u8, ew_segment: u8) -> Number<u8> {
+    match (raw, ew_segment) {
+        (0..=179, _) => number(
+            raw,
+            FieldState::Value,
+            f64::from(raw) + 180.0 * f64::from(ew_segment),
+        ),
+        // 361 degrees, the unknown direction, arrives as 180 + 181.
+        (181, 1) => no_number(raw, FieldState::Unknown),
+        _ => no_number(raw, FieldState::OutOfRange),
+    }
+}
+
+fn speed(raw: u8, multiplier: u8) -> Number<u8> {
+    let code = f64::from(raw);
+    match (multiplier, raw) {
+        (0, _) => number(raw, FieldState::Value, code * 0.25),
+        (_, 255) => no_number(raw, FieldState::Unknown),
+        (_, 254) => number(raw, FieldState::Saturated, code * 0.75 + 63.75),
+        _ => number(raw, FieldState::Value, code * 0.75 + 63.75),
+    }
+}
+
+fn vertical_speed(raw: i8) -> Number<i8> {
+    let value = f64::from(raw) * 0.5;
+    match raw {
+        126 => no_number(raw, FieldState::Unknown),
+        -124 | 124 => number(raw, FieldState::Saturated, value),
+        -123..=123 => number(raw, FieldState::Value, value),
+        _ => no_number(raw, FieldState::OutOfRange),
+    }
+}
+
+/// Zero is the shared "worse than the scale, or unknown" code of the accuracy lists.
+fn accuracy_code(raw: u8, last: u8) -> Code {
+    code(
+        raw,
+        match raw {
+            0 => FieldState::Unknown,
+            _ => listed_or_reserved(raw, last),
+        },
+    )
+}
+
 const fn high(byte: u8) -> u8 {
     byte >> 4
 }
 
 const fn low(byte: u8) -> u8 {
     byte & 0x0F
+}
+
+const fn u16_at(m: &[u8; MESSAGE_LEN], at: usize) -> u16 {
+    u16::from_le_bytes([m[at], m[at + 1]])
+}
+
+const fn u32_at(m: &[u8; MESSAGE_LEN], at: usize) -> u32 {
+    u32::from_le_bytes([m[at], m[at + 1], m[at + 2], m[at + 3]])
 }
 
 const fn code<R>(raw: R, state: FieldState) -> Code<R>
@@ -275,4 +428,63 @@ fn reserved<R: Copy + PartialEq + From<u8>>(raw: R) -> Code<R> {
             FieldState::Nonconforming
         },
     )
+}
+
+/// Lists that run from 0 to `last` and reserve the rest.
+fn listed_or_reserved(raw: u8, last: u8) -> FieldState {
+    if raw <= last {
+        FieldState::Value
+    } else {
+        FieldState::Reserved
+    }
+}
+
+const fn number<R: Copy>(raw: R, state: FieldState, value: f64) -> Number<R> {
+    Number {
+        raw,
+        state,
+        value: Some(value),
+    }
+}
+
+const fn no_number<R: Copy>(raw: R, state: FieldState) -> Number<R> {
+    Number {
+        raw,
+        state,
+        value: None,
+    }
+}
+
+/// Altitudes and heights: half metres from -1000 m. Raw 0 is unknown. The top code decodes to half
+/// a metre above the stated range.
+fn altitude(raw: u16) -> Number<u16> {
+    let value = f64::from(raw) * 0.5 - 1000.0;
+    match raw {
+        0 => no_number(raw, FieldState::Unknown),
+        u16::MAX => number(raw, FieldState::OutOfRange, value),
+        _ => number(raw, FieldState::Value, value),
+    }
+}
+
+/// Latitude then longitude, from byte `at`. Both zero means the position is unknown. Otherwise each
+/// is judged by its own range.
+fn position(m: &[u8; MESSAGE_LEN], at: usize) -> (Number<i32>, Number<i32>) {
+    let latitude = u32_at(m, at) as i32;
+    let longitude = u32_at(m, at + 4) as i32;
+    if latitude == 0 && longitude == 0 {
+        return (
+            no_number(latitude, FieldState::Unknown),
+            no_number(longitude, FieldState::Unknown),
+        );
+    }
+    (degrees(latitude, 90), degrees(longitude, 180))
+}
+
+fn degrees(raw: i32, limit: u32) -> Number<i32> {
+    let state = if raw.unsigned_abs() <= limit * 10_000_000 {
+        FieldState::Value
+    } else {
+        FieldState::OutOfRange
+    };
+    number(raw, state, f64::from(raw) / 1e7)
 }

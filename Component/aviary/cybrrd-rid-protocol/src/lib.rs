@@ -9,4 +9,5 @@ pub mod astm;
 pub mod ble;
 pub mod models;
 mod nan;
+pub mod observation;
 pub mod router;

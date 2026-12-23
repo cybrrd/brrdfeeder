@@ -10,13 +10,25 @@ Read the printed table to see where it does not.
 |---|---|---|---|
 | `cybrrd-rid-core/tests/conformance.rs` | every message field, and Message Packs | `messages.jsonl`, `packs.jsonl` | `predictions.json` |
 | `cybrrd-rid-core/tests/message_fields.rs` | every code of every list and both sides of every limit, beyond the vectors | none | none |
+| `cybrrd-rid-core/tests/pack_fields.rs` | Message Pack rules: every count, size, first byte and length | none | none |
 | `cybrrd-rid-protocol/tests/conformance_transport.rs` | Wi-Fi Beacon, NAN, Bluetooth 4 and 5 framing | `transports.jsonl` | `predictions.json` |
+| `cybrrd-rid-protocol/tests/observation.rs` | transport framing beyond the vectors: one deviation at a time, frames cut at every length, controller values, identity memory | none | none |
+| `cybrrd-rid-protocol/tests/reject_reasons.rs` | the older record's limits and reject reasons | none | none |
 | `cybrrd-rid-protocol/tests/conformance_record.rs` | the record as a whole: reception time, raw frame, identity, version stamp, operator position | `transports.jsonl` | `predictions-record.json` |
 | `cybrrd-rid-protocol/tests/never_panics.rs` | no bytes from the air may crash the decoder | all of the above, damaged at random | none |
 
 Message fields are scored three ways. `value` and `g2` score `message::decode_message`, the complete decode: is the
 decoded value right, and are raw value, state and decoded value all present and right. `flat` scores the older merged
 output, which the engine still uses. Vectors a field is predicted to fail at `g2` are named in `g2_failures`.
+
+Message Packs are scored at `g2` against `pack::decode_pack`: the header, and each message in its own place.
+
+Transport rows are scored twice. `g2_rows` and `g2_rules` score `observation`, the complete transport decode: a row
+passes when its value is reported as sent and it is marked exactly when it deviates. `rows` and `rules` score the older
+record. Some rows are not in the frame bytes: receive channel, advertising type, address type, data and set IDs, and
+secondary packet length come from the receiver. The vectors give no value for them, except a random address type for
+Bluetooth 5, which the harness passes in. For the others a pass means only that nothing was invented;
+`tests/observation.rs` shows that a value the receiver does give is carried and judged.
 
 Run, from `Component/aviary`:
 

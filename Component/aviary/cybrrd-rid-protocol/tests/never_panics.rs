@@ -6,11 +6,14 @@
 //! conformance vector and are then damaged: bytes overwritten, then cut short or extended.
 
 use cybrrd_rid_core::message::decode_message;
+use cybrrd_rid_core::pack::decode_pack;
 use cybrrd_rid_core::{decode_message_pack, decode_message_pack_strict, decode_single_message};
 use cybrrd_rid_protocol::ble::{BleDecoder, BleMeta, BlePhy};
+use cybrrd_rid_protocol::observation::{observe_wifi, BluetoothDecoder, Controller, Phy};
 use cybrrd_rid_protocol::router::ingest_frame;
 use proptest::prelude::*;
 use serde_json::Value;
+use std::time::{Duration, Instant};
 
 const MESSAGES: &str =
     include_str!("../../cybrrd-rid-core/tests/conformance/vectors/messages.jsonl");
@@ -86,12 +89,22 @@ proptest! {
         if let Some(m) = b.first_chunk() {
             let _ = decode_message(m);
         }
+        if let Some(pack) = decode_pack(&b) {
+            // Nothing is lost: header, messages and trailing bytes are the whole input.
+            prop_assert_eq!(3 + 25 * pack.messages().len() + pack.trailing().len(), b.len());
+        }
     }
 
     #[test]
     fn wifi_frames(b in damaged(frames(false)), rssi in any::<i32>()) {
         if let Some(record) = ingest_frame(&b, rssi) {
             prop_assert!(serde_json::to_string(&record).is_ok());
+            // Whatever the older path accepts, the complete one must keep.
+            prop_assert!(observe_wifi(&b, None).is_ok());
+        }
+        for o in observe_wifi(&b, Some(rssi.unsigned_abs())).unwrap_or_default() {
+            prop_assert_eq!(o.raw, b.as_slice());
+            let _ = o.content.messages();
         }
     }
 
@@ -102,10 +115,26 @@ proptest! {
     ) {
         // One decoder across the sequence: the identity cache is part of what must hold.
         let mut decoder = BleDecoder::default();
+        let mut complete = BluetoothDecoder::default();
+        let start = Instant::now();
         for (ad, coded, extended, last) in ads {
             let phy = if coded { BlePhy::LeCoded } else { BlePhy::Le1M };
-            if let Some(record) = decoder.ingest(&ad, [2, 0, 0, 0, 0, last], rssi, BleMeta { phy, extended }) {
+            let address = [2, 0, 0, 0, 0, last];
+            let controller = Controller {
+                address,
+                address_type: None,
+                extended,
+                primary_phy: if coded { Phy::LeCoded } else { Phy::Le1M },
+                secondary_phy: None,
+                event_type: None,
+                data_id: None,
+                set_id: Some(last),
+                secondary_length: Some(rssi as u16),
+            };
+            let kept = complete.observe(&ad, controller, start + Duration::from_secs(30 * u64::from(last)));
+            if let Some(record) = decoder.ingest(&ad, address, rssi, BleMeta { phy, extended }) {
                 prop_assert!(serde_json::to_string(&record).is_ok());
+                prop_assert!(kept.is_ok());
             }
         }
     }

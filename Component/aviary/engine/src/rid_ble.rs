@@ -109,6 +109,9 @@ pub struct Advertisement {
     pub addr: [u8; 6],
     pub rssi: i32,
     pub meta: BleMeta,
+    /// Everything the controller reported, for the G2 record. Today's output does not use it.
+    #[allow(dead_code)]
+    pub controller: Option<cybrrd_rid_protocol::observation::Controller>,
 }
 
 pub struct RidBle(
@@ -615,11 +618,19 @@ fn advertising_reports(packet: &[u8]) -> io::Result<(usize, Vec<Advertisement>, 
             let mut addr = [0; 6];
             addr.copy_from_slice(addr_bytes);
             addr.reverse();
+            let controller = if kind == 2 {
+                h.first_chunk().map(crate::g2_input::legacy_report)
+            } else {
+                h.first_chunk()
+                    .and_then(crate::g2_input::extended_report)
+                    .map(|(controller, _)| controller)
+            };
             out.push(Advertisement {
                 ad: ad.to_vec(),
                 addr,
                 rssi: i32::from(rssi),
                 meta,
+                controller,
             });
         }
         cursor = end + usize::from(kind == 2);

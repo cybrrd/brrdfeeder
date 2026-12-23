@@ -262,3 +262,79 @@ fn periodic_mixed_reproducers_and_framing() {
     short[28] = 1;
     assert!(advertising_reports(&short).is_err());
 }
+
+/// A report as the controller sends it, through this module's parser, to a G2 record.
+#[test]
+fn a_report_gives_the_g2_record_its_framing() {
+    use cybrrd_rid_protocol::record::{Recorder, Transport};
+    let vectors =
+        include_str!("../../cybrrd-rid-protocol/tests/conformance/vectors/transports.jsonl");
+    let data = |id: &str| {
+        let v = vectors
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .find(|v| v["id"] == id)
+            .unwrap();
+        hex::decode(v["frames"][0]["hex"].as_str().unwrap()).unwrap()
+    };
+    let received = crate::g2_input::reception(
+        std::time::SystemTime::now(),
+        std::time::Duration::ZERO,
+        &crate::clock_discipline::TimeTrust::new(),
+    );
+    let mut recorder = Recorder::new("test-node", "0.0.0-test", || [7; 16]);
+    let mut record = |id: &str, mut h: [u8; 24]| {
+        let ad = data(id);
+        h[2] = 1;
+        h[3..9].copy_from_slice(&[6, 5, 4, 3, 2, 1]);
+        h[12] = 0x7f;
+        h[13] = (-70_i8) as u8;
+        h[23] = ad.len() as u8;
+        let mut p = event(&[h]);
+        let start = p.len() - ad.len();
+        p[start..].copy_from_slice(&ad);
+        let (_, ads, _) = advertising_reports(&p).unwrap();
+        recorder
+            .bluetooth(&ads[0].ad, ads[0].controller.unwrap(), &received)
+            .remove(0)
+    };
+
+    let mut h = [0; 24];
+    (h[9], h[10], h[11]) = (3, 3, 5);
+    let r = record("bt5-ordinary", h);
+    let bt5 = &r["bt5"];
+    assert_eq!(r["reception"]["transport"], "bt5_long_range");
+    assert_eq!(bt5["advertising_type"], 0);
+    assert_eq!(bt5["primary_phy"], "le_coded");
+    assert_eq!(bt5["secondary_phy"], "le_coded");
+    assert_eq!(bt5["address_hex"], "010203040506");
+    assert_eq!(bt5["address_type"], "random");
+    assert_eq!(bt5["adi_set_id"], 5);
+    assert!(bt5.get("adi_data_id").is_none() && bt5.get("secondary_length").is_none());
+    assert!(r.get("nonconformities").is_none());
+
+    let mut h = [0; 24];
+    (h[0], h[9], h[11]) = (0x10, 1, 0xff);
+    let r = record("bt4-location-first", h);
+    assert_eq!(r["reception"]["transport"], "bt4_legacy");
+    assert_eq!(r["bt4"]["advertising_type"], 0x10);
+    assert_eq!(r["bt4"]["phy"], "le_1m");
+    assert!(r.get("nonconformities").is_none());
+
+    // A legacy report has no event type in this form. The frame is counted, not given one.
+    let ad = data("bt4-location-first");
+    let mut p = vec![4, 0x3e, 0, 2, 1, 3, 1, 6, 5, 4, 3, 2, 1, ad.len() as u8];
+    p.extend(&ad);
+    p.push(200);
+    p[2] = (p.len() - 3) as u8;
+    let (_, ads, _) = advertising_reports(&p).unwrap();
+    let c = ads[0].controller.unwrap();
+    assert_eq!(c.address, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(Transport::of_bluetooth(&c), Transport::Bluetooth4);
+    assert!(recorder.bluetooth(&ads[0].ad, c, &received).is_empty());
+    let drops = recorder.take_drops(0, 1).unwrap();
+    assert_eq!(
+        drops["counts"][0]["reason"],
+        "no_place_for:advertising_type"
+    );
+}

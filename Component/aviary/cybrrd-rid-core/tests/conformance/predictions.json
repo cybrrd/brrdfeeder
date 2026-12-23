@@ -74,7 +74,7 @@
     "F-LOC-SPEED": "pass",
     "F-LOC-VSPEED": "pass",
     "F-LOC-LAT": "pass",
-    "F-LOC-LON": "partial",
+    "F-LOC-LON": "pass",
     "F-LOC-PRESSALT": "pass",
     "F-LOC-GEOALT": "pass",
     "F-LOC-HEIGHT": "pass",
@@ -115,11 +115,7 @@
     "F-OID-ID": "pass",
     "F-OID-RESERVED": "pass"
   },
-  "g2_failures": {
-    "F-LOC-LON": [
-      "loc-lat-out-of-range"
-    ]
-  },
+  "g2_failures": {},
   "flat": {
     "F-HDR-TYPE": "absent",
     "F-HDR-VERSION": "absent",
@@ -163,8 +159,8 @@
     "F-SYS-RESERVED": "absent",
     "F-SYS-CLASSTYPE": "absent",
     "F-SYS-OPLOCTYPE": "absent",
-    "F-SYS-OPLAT": "pass",
-    "F-SYS-OPLON": "pass",
+    "F-SYS-OPLAT": "partial",
+    "F-SYS-OPLON": "partial",
     "F-SYS-AREACOUNT": "absent",
     "F-SYS-AREARADIUS": "absent",
     "F-SYS-AREACEIL": "absent",
@@ -206,5 +202,5 @@
     },
     "pack_messages_other": "absent for every other message field"
   },
-  "g2_failures_note": "F-LOC-LON, loc-lat-out-of-range: the vector marks an ordinary longitude out_of_range because the latitude beside it is. The decoder judges each by its own range. Open: the vector rule needs a ruling."
+  "g2_failures_note": "None. Until 23 Dec 2026 one vector expected an ordinary longitude to read out_of_range because the latitude beside it was; the vector was wrong and is corrected."
 }

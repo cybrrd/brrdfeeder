@@ -10,4 +10,5 @@ pub mod ble;
 pub mod models;
 mod nan;
 pub mod observation;
+pub mod record;
 pub mod router;

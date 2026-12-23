@@ -15,6 +15,7 @@ Read the printed table to see where it does not.
 | `cybrrd-rid-protocol/tests/observation.rs` | transport framing beyond the vectors: one deviation at a time, frames cut at every length, controller values, identity memory | none | none |
 | `cybrrd-rid-protocol/tests/reject_reasons.rs` | the older record's limits and reject reasons | none | none |
 | `cybrrd-rid-protocol/tests/conformance_record.rs` | the record as a whole: reception time, raw frame, identity, version stamp, operator position | `transports.jsonl` | `predictions-record.json` |
+| `cybrrd-rid-protocol/tests/record.rs` | the G2 record beyond those rules: every field in its place, times, absent values, frames the format has no place for, inferences, drop report | none | none |
 | `cybrrd-rid-protocol/tests/never_panics.rs` | no bytes from the air may crash the decoder | all of the above, damaged at random | none |
 
 Message fields are scored three ways. `value` and `g2` score `message::decode_message`, the complete decode: is the
@@ -29,6 +30,12 @@ record. Some rows are not in the frame bytes: receive channel, advertising type,
 secondary packet length come from the receiver. The vectors give no value for them, except a random address type for
 Bluetooth 5, which the harness passes in. For the others a pass means only that nothing was invented;
 `tests/observation.rs` shows that a value the receiver does give is carried and judged.
+
+The record is scored twice too. `g2_rules` scores `record::Recorder`: every record must carry the evidence it was given,
+exactly. `g2_no_record` names each frame that gave a counted reason instead. The version 0.1.0 format has no place for a
+NAN synchronisation beacon, so that vector is named there. `rules` scores the older record.
+The engine does not build or send G2 records yet. `cargo run -p cybrrd-rid-protocol --example g2_records` prints the
+record of every vector.
 
 Run, from `Component/aviary`:
 

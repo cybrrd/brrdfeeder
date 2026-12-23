@@ -246,6 +246,22 @@ pub struct AuthenticationPage<'a> {
     pub data: &'a [u8],
 }
 
+/// Message type 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelfIdText<'a> {
+    pub description_type: Code,
+    pub description: Text<'a>,
+}
+
+/// Message type 5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OperatorId<'a> {
+    pub id_type: Code,
+    pub id: Text<'a>,
+    /// Three bytes, the first sent as the most significant.
+    pub reserved: Code<u32>,
+}
+
 /// The part of a message its type gives meaning to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Body<'a> {
@@ -253,6 +269,8 @@ pub enum Body<'a> {
     Location(Location),
     AuthenticationPage0(AuthenticationPage0<'a>),
     AuthenticationPage(AuthenticationPage<'a>),
+    SelfId(SelfIdText<'a>),
+    OperatorId(OperatorId<'a>),
     /// No single-message layout for this type: read the raw bytes.
     Other,
 }
@@ -292,6 +310,8 @@ pub fn decode_message(raw: &[u8; MESSAGE_LEN]) -> Message<'_> {
             1 => Body::Location(location(raw)),
             2 if low(raw[1]) == 0 => Body::AuthenticationPage0(authentication_page0(raw)),
             2 => Body::AuthenticationPage(authentication_page(raw)),
+            3 => Body::SelfId(self_id(raw)),
+            5 => Body::OperatorId(operator_id(raw)),
             _ => Body::Other,
         },
     }
@@ -458,6 +478,29 @@ fn authentication_page(m: &[u8; MESSAGE_LEN]) -> AuthenticationPage<'_> {
         auth_type: auth_type(m),
         page: code(low(m[1]), FieldState::Value),
         data: &m[2..],
+    }
+}
+
+fn self_id(m: &[u8; MESSAGE_LEN]) -> SelfIdText<'_> {
+    SelfIdText {
+        description_type: code(m[1], listed_or_private(m[1], 2)),
+        description: Text::decode(&m[2..]),
+    }
+}
+
+fn operator_id(m: &[u8; MESSAGE_LEN]) -> OperatorId<'_> {
+    OperatorId {
+        id_type: code(m[1], listed_or_private(m[1], 0)),
+        id: Text::decode(&m[2..22]),
+        reserved: reserved(u32::from_be_bytes([0, m[22], m[23], m[24]])),
+    }
+}
+
+/// Lists that run from 0 to `last`, with 201 and up left for private use.
+fn listed_or_private(raw: u8, last: u8) -> FieldState {
+    match raw {
+        201.. => FieldState::Private,
+        _ => listed_or_reserved(raw, last),
     }
 }
 

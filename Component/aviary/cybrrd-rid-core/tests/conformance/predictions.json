@@ -39,8 +39,8 @@
     "F-AUN-TYPE": "pass",
     "F-AUN-PAGE": "pass",
     "F-AUN-DATA": "pass",
-    "F-SID-TYPE": "absent",
-    "F-SID-TEXT": "absent",
+    "F-SID-TYPE": "pass",
+    "F-SID-TEXT": "pass",
     "F-SYS-RESERVED": "absent",
     "F-SYS-CLASSTYPE": "absent",
     "F-SYS-OPLOCTYPE": "absent",
@@ -54,9 +54,9 @@
     "F-SYS-OPALT": "absent",
     "F-SYS-TIMESTAMP": "absent",
     "F-SYS-RESERVEDEND": "absent",
-    "F-OID-TYPE": "absent",
-    "F-OID-ID": "absent",
-    "F-OID-RESERVED": "absent"
+    "F-OID-TYPE": "pass",
+    "F-OID-ID": "pass",
+    "F-OID-RESERVED": "pass"
   },
   "g2": {
     "F-HDR-TYPE": "pass",
@@ -96,8 +96,8 @@
     "F-AUN-TYPE": "pass",
     "F-AUN-PAGE": "pass",
     "F-AUN-DATA": "pass",
-    "F-SID-TYPE": "absent",
-    "F-SID-TEXT": "absent",
+    "F-SID-TYPE": "pass",
+    "F-SID-TEXT": "pass",
     "F-SYS-RESERVED": "absent",
     "F-SYS-CLASSTYPE": "absent",
     "F-SYS-OPLOCTYPE": "absent",
@@ -111,9 +111,9 @@
     "F-SYS-OPALT": "absent",
     "F-SYS-TIMESTAMP": "absent",
     "F-SYS-RESERVEDEND": "absent",
-    "F-OID-TYPE": "absent",
-    "F-OID-ID": "absent",
-    "F-OID-RESERVED": "absent"
+    "F-OID-TYPE": "pass",
+    "F-OID-ID": "pass",
+    "F-OID-RESERVED": "pass"
   },
   "g2_failures": {
     "F-LOC-LON": [

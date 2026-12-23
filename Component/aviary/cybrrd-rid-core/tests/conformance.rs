@@ -237,6 +237,15 @@ fn complete(message: &[u8]) -> BTreeMap<&'static str, Value> {
             ("F-AUN-PAGE", counted(a.page)),
             ("F-AUN-DATA", opaque(a.data)),
         ]),
+        Body::SelfId(s) => out.extend([
+            ("F-SID-TYPE", coded(s.description_type)),
+            ("F-SID-TEXT", text_field(&s.description)),
+        ]),
+        Body::OperatorId(o) => out.extend([
+            ("F-OID-TYPE", coded(o.id_type)),
+            ("F-OID-ID", text_field(&o.id)),
+            ("F-OID-RESERVED", coded(o.reserved)),
+        ]),
         Body::Other => {}
     }
     out

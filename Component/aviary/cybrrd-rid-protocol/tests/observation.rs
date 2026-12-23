@@ -655,6 +655,10 @@ fn an_earlier_identity_is_an_inference_and_expires() {
         "received bytes only"
     );
     assert!(joined(&one(d.observe(&loc, at(2), after(59)))).is_empty());
+    // A frame that names the aircraft itself gets nothing added, although an earlier name is known.
+    let mut again = BluetoothDecoder::default();
+    one(again.observe(&id, at(1), start));
+    assert!(joined(&one(again.observe(&id, at(1), after(1)))).is_empty());
     assert!(joined(&one(d.observe(&loc, at(1), after(60)))).is_empty());
 }
 

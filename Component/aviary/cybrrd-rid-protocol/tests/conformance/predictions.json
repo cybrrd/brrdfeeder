@@ -44,7 +44,7 @@
     "T-BT5-LENGTH": "absent"
   },
   "rules": {
-    "CY-NONSTANDARD-KEPT": "partial",
+    "OWNER-NONSTANDARD-KEPT": "partial",
     "RX-NODROP": "partial",
     "RX-INFERENCE": "fail"
   },
@@ -54,7 +54,7 @@
     "T-BT5-ADVA": "the address is reported, its type is not",
     "T-BT4": "a Location that arrives before any Basic ID is dropped although the frame conforms, so every row fails on that frame",
     "T-NAN-SYNCBEACON": "returned as no result, with no count",
-    "CY-NONSTANDARD-KEPT": "only the probe response yields a record; every other deviating frame is rejected",
+    "OWNER-NONSTANDARD-KEPT": "only the probe response yields a record; every other deviating frame is rejected",
     "RX-NODROP": "Bluetooth drops are counted by reason; Wi-Fi drops are silent",
     "RX-INFERENCE": "the serial joined from an earlier Basic ID appears as if it had been received"
   }

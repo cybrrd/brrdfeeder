@@ -183,7 +183,7 @@ fn transports_match_preregistered_predictions() {
                 .score(record.is_some() || counted, format!("{id}: silent drop"));
             if !conforming {
                 rules
-                    .entry("CY-NONSTANDARD-KEPT".into())
+                    .entry("OWNER-NONSTANDARD-KEPT".into())
                     .or_default()
                     .score(record.is_some(), format!("{id}: not kept"));
             }

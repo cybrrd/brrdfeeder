@@ -48,7 +48,7 @@ const MEMBERS: &[(&str, &[&str])] = &[
     ),
     ("RX-NODE", &["/node/node_id", "/node/software_version"]),
     (
-        "CY-VERSION-STAMP",
+        "OWNER-VERSION-STAMP",
         &["/ecologee_protocol", "/ecologee_protocol_version"],
     ),
     ("TGN-4.4-VERSION", &["/ecologee_protocol_version"]),
@@ -145,7 +145,7 @@ fn records_match_preregistered_predictions() {
                         .is_some_and(|got| (got - want).abs() < 1e-7)
                 };
                 score(
-                    "CY-OPERATOR-POSITION",
+                    "OWNER-OPERATOR-POSITION",
                     near("lat", *lat) && near("lon", *lon),
                 );
             }

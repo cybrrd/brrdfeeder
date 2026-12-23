@@ -61,7 +61,7 @@
   },
   "g2": "fail for every field: the decoder keeps no raw values and no explicit states",
   "pack": {
-    "note": "Pack vectors (packs.jsonl), decoded with decode_message_pack_strict. pack_fields: the pack's own fields; a pack the decoder rejects counts as a failure to keep the frame. pack_messages: each message inside a pack, observed through the merged decoder output.",
+    "note": "Pack vectors (packs.jsonl), decoded with decode_message_pack_strict. pack_fields: the Message Pack's own fields; a pack the decoder rejects counts as a failure to keep the frame. pack_messages: each message inside a pack, observed through the merged decoder output.",
     "pack_fields": {
       "F-HDR-TYPE": "absent",
       "F-HDR-VERSION": "absent",

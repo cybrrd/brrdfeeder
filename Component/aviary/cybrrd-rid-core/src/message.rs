@@ -326,26 +326,12 @@ pub struct Message<'a> {
 
 /// Decode one message. Defined for every input.
 pub fn decode_message(raw: &[u8; MESSAGE_LEN]) -> Message<'_> {
-    let message_type = high(raw[0]);
-    let version = low(raw[0]);
+    let (message_type, protocol_version) = header(raw[0]);
     Message {
         raw,
-        message_type: code(
-            message_type,
-            match message_type {
-                0..=5 | 15 => FieldState::Value,
-                _ => FieldState::Undefined,
-            },
-        ),
-        protocol_version: code(
-            version,
-            match version {
-                0..=2 => FieldState::Value,
-                15 => FieldState::Private,
-                _ => FieldState::Undefined,
-            },
-        ),
-        body: match message_type {
+        message_type,
+        protocol_version,
+        body: match message_type.raw {
             0 => Body::BasicId(basic_id(raw)),
             1 => Body::Location(location(raw)),
             2 if low(raw[1]) == 0 => Body::AuthenticationPage0(authentication_page0(raw)),
@@ -356,6 +342,29 @@ pub fn decode_message(raw: &[u8; MESSAGE_LEN]) -> Message<'_> {
             _ => Body::Other,
         },
     }
+}
+
+/// The first byte of every message and Message Pack: type, then protocol version.
+pub(crate) fn header(first: u8) -> (Code, Code) {
+    let message_type = high(first);
+    let version = low(first);
+    (
+        code(
+            message_type,
+            match message_type {
+                0..=5 | 15 => FieldState::Value,
+                _ => FieldState::Undefined,
+            },
+        ),
+        code(
+            version,
+            match version {
+                0..=2 => FieldState::Value,
+                15 => FieldState::Private,
+                _ => FieldState::Undefined,
+            },
+        ),
+    )
 }
 
 fn basic_id(m: &[u8; MESSAGE_LEN]) -> BasicId<'_> {
@@ -608,7 +617,7 @@ const fn u32_at(m: &[u8; MESSAGE_LEN], at: usize) -> u32 {
     u32::from_le_bytes([m[at], m[at + 1], m[at + 2], m[at + 3]])
 }
 
-const fn code<R>(raw: R, state: FieldState) -> Code<R>
+pub(crate) const fn code<R>(raw: R, state: FieldState) -> Code<R>
 where
     R: Copy,
 {

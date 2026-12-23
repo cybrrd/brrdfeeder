@@ -6,7 +6,7 @@
 //! independent reference implementation opendroneid-core-c (Apache-2.0, pinned commit in the
 //! vector header), and carry the expected raw value, state and decoded value of every field by
 //! register field ID. This test maps what the decoder reports onto those field IDs and scores each
-//! field three times:
+//! field three times (Message Packs twice, at g2 and flat):
 //!
 //! * value: is the decoded value from `decode_message` right wherever it gives one;
 //! * g2: are raw value, state and decoded value all present and right (TGN-001 G2 Maximal);
@@ -19,6 +19,7 @@
 use cybrrd_rid_core::message::{
     decode_message, Body, Code, FieldState, HourTimestamp, Id, Number, Text, Timestamp,
 };
+use cybrrd_rid_core::pack::decode_pack;
 use cybrrd_rid_core::{decode_message_pack_strict, decode_single_message, RidPack};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -366,6 +367,44 @@ fn verdict(t: &Outcome) -> &'static str {
     }
 }
 
+fn g2_verdict(t: &Outcome) -> &'static str {
+    match t.g2_pass {
+        0 if t.g2_failures.is_empty() => "absent",
+        0 => "fail",
+        _ if t.g2_failures.is_empty() => "pass",
+        _ => "partial",
+    }
+}
+
+/// Raw value, state and value against the vector. A field that is not reported is a failure here.
+fn score_g2(outcome: &mut Outcome, id: &str, report: Option<&Value>, want: &Value) {
+    if report.is_some_and(|r| identical(r, want)) {
+        outcome.g2_pass += 1;
+    } else {
+        outcome
+            .g2_failures
+            .push(format!("{id}: got {report:?}, want {want}"));
+    }
+}
+
+/// Everything `decode_pack` reports about the Message Pack itself, in the form the vectors use.
+fn complete_pack(raw: &[u8]) -> BTreeMap<&'static str, Value> {
+    let Some(pack) = decode_pack(raw) else {
+        return BTreeMap::new();
+    };
+    let kinds: Vec<u8> = pack.messages().map(|m| m.message_type.raw).collect();
+    BTreeMap::from([
+        ("F-HDR-TYPE", coded(pack.message_type)),
+        ("F-HDR-VERSION", counted(pack.protocol_version)),
+        ("F-PACK-SIZE", coded(pack.message_size)),
+        ("F-PACK-COUNT", coded(pack.count)),
+        (
+            "F-PACK-MESSAGES",
+            json!({"state": pack.state.name(), "present": kinds.len(), "kinds": kinds}),
+        ),
+    ])
+}
+
 #[test]
 fn decoder_matches_preregistered_predictions() {
     let mut outcomes: BTreeMap<String, Outcome> = BTreeMap::new();
@@ -424,12 +463,7 @@ fn decoder_matches_preregistered_predictions() {
     );
     let mut mismatches = Vec::new();
     for (field, t) in &outcomes {
-        let g2 = match t.g2_pass {
-            0 if t.g2_failures.is_empty() => "absent",
-            0 => "fail",
-            _ if t.g2_failures.is_empty() => "pass",
-            _ => "partial",
-        };
+        let g2 = g2_verdict(t);
         let merged = &flat[field];
         println!(
             "{field:18} {:>4} {:>4} {:>6} {:>4}  {:8} {g2:8} {:8}",
@@ -505,9 +539,20 @@ fn packs_match_preregistered_predictions() {
         }
         packs += 1;
         let id = v["id"].as_str().expect("id");
-        let decoded = decode_message_pack_strict(&hex_bytes(v["hex"].as_str().expect("hex")));
-        for field in v["fields"].as_object().expect("fields").keys() {
+        let raw = hex_bytes(v["hex"].as_str().expect("hex"));
+        let decoded = decode_message_pack_strict(&raw);
+        let reported = complete_pack(&raw);
+        let kept: Vec<&[u8]> = decode_pack(&raw)
+            .map(|p| p.messages().map(|m| m.raw.as_slice()).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            kept.len(),
+            v["messages"].as_array().expect("messages").len(),
+            "{id}: every message present is given back, and no more"
+        );
+        for (field, expected) in v["fields"].as_object().expect("fields") {
             let outcome = pack_fields.entry(field.clone()).or_default();
+            score_g2(outcome, id, reported.get(field.as_str()), expected);
             if field == "F-PACK-MESSAGES" && decoded.is_err() {
                 outcome.fail += 1;
                 outcome
@@ -520,8 +565,14 @@ fn packs_match_preregistered_predictions() {
         for m in v["messages"].as_array().expect("messages") {
             let bytes = hex_bytes(m["hex"].as_str().expect("message hex"));
             let mid = format!("{id}#{}", m["index"]);
+            let index = m["index"].as_u64().expect("index") as usize;
+            // The message at this place in the order sent, not merely one like it.
+            let in_place = kept.get(index).map(|raw| complete(raw));
+            assert_eq!(kept.get(index), Some(&bytes.as_slice()), "{mid}: order");
             for (field, expected) in m["fields"].as_object().expect("message fields") {
                 let outcome = pack_messages.entry(field.clone()).or_default();
+                let report = in_place.as_ref().and_then(|r| r.get(field.as_str()));
+                score_g2(outcome, &mid, report, expected);
                 let want = expected_value(field, expected);
                 let observed = match &decoded {
                     Ok(pack) => observe(pack, field, &bytes, true),
@@ -546,19 +597,40 @@ fn packs_match_preregistered_predictions() {
         .expect("pack_messages");
     println!("packs: {packs} vectors");
     let mut mismatches = Vec::new();
+    let want_g2 = &predictions["pack"]["g2"];
     for (label, outcomes, wants) in [
         ("pack", &pack_fields, want_fields),
         ("in-pack", &pack_messages, want_messages),
     ] {
+        let g2 = want_g2[label].as_object().expect("pack g2 predictions");
+        for field in g2.keys().filter(|f| !outcomes.contains_key(*f)) {
+            mismatches.push(format!(
+                "{label} {field}: predicted but no vector covers it"
+            ));
+        }
         for (field, t) in outcomes {
             let actual = verdict(t);
             let want = wants.get(field).and_then(Value::as_str).unwrap_or("absent");
             println!(
-                "{label:8} {field:18} {:>4} {:>4} {:>6}  {actual:8} {want:8}",
-                t.pass, t.fail, t.absent
+                "{label:8} {field:18} {:>4} {:>4} {:>6} {:>4}  flat {actual:8} g2 {:8}",
+                t.pass,
+                t.fail,
+                t.absent,
+                t.g2_pass,
+                g2_verdict(t)
             );
             for f in &t.failures {
+                println!("    flat {f}");
+            }
+            for f in &t.g2_failures {
                 println!("    {f}");
+            }
+            let want_complete = g2.get(field).and_then(Value::as_str).unwrap_or("(none)");
+            if g2_verdict(t) != want_complete {
+                mismatches.push(format!(
+                    "{label} g2 {field}: actual {}, predicted {want_complete}",
+                    g2_verdict(t)
+                ));
             }
             if actual != want {
                 mismatches.push(format!(

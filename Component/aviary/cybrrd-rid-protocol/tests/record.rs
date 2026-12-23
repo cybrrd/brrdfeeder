@@ -808,6 +808,7 @@ fn each_id_type_and_address_keeps_its_own_origin() {
     // 126 more addresses: as many as are remembered. The first two must still be known.
     for last in 3..=128 {
         send(&serial, last, 3);
+        send(&uuid, last, 3);
     }
     let loc = message_vector("loc-ordinary");
     let origins = |r: &Value| -> Vec<Value> {

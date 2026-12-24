@@ -15,7 +15,7 @@ Read the printed table to see where it does not.
 | `cybrrd-rid-protocol/tests/observation.rs` | transport framing beyond the vectors: one deviation at a time, frames cut at every length, controller values, identity memory | none | none |
 | `cybrrd-rid-protocol/tests/reject_reasons.rs` | the older record's limits and reject reasons | none | none |
 | `cybrrd-rid-protocol/tests/conformance_record.rs` | the record as a whole: reception time, raw frame, identity, version stamp, operator position | `transports.jsonl` | `predictions-record.json` |
-| `cybrrd-rid-protocol/tests/record.rs` | the G2 record beyond those rules: every field in its place, times, absent values, frames the format has no place for, inferences, drop report | none | none |
+| `cybrrd-rid-protocol/tests/record.rs` | the G2 record beyond those rules: every field in its place, times, absent values, cut and unusual frames, inferences, drop report | `expected-record.json` | none |
 | `cybrrd-rid-protocol/tests/never_panics.rs` | no bytes from the air may crash the decoder | all of the above, damaged at random | none |
 
 Message fields are scored three ways. `value` and `g2` score `message::decode_message`, the complete decode: is the
@@ -32,8 +32,8 @@ Bluetooth 5, which the harness passes in. For the others a pass means only that 
 `tests/observation.rs` shows that a value the receiver does give is carried and judged.
 
 The record is scored twice too. `g2_rules` scores `record::Recorder`: every record must carry the evidence it was given,
-exactly. `g2_no_record` names each frame that gave a counted reason instead. The version 0.1.0 format has no place for a
-NAN synchronisation beacon, so that vector is named there. `rules` scores the older record.
+exactly. `g2_no_record` names each frame that gave a counted reason instead. None does in format 0.2.0:
+a frame that shows it is Remote ID always gives a record, with what it lacks listed as absent. `rules` scores the older record.
 The engine does not build or send G2 records yet. `cargo run -p cybrrd-rid-protocol --example g2_records` prints the
 record of every vector.
 
@@ -51,7 +51,9 @@ Recordings hold real serials and positions, and so does the printed output. Keep
 ## Rules
 
 - Each predictions file was committed before the test that reads it. When the decoder is fixed, the change to
-  the prediction goes in the same commit as the fix.
+  the prediction goes in the same commit as the fix, or in an earlier one.
+- `expected-record.json` was committed before the code. The Location hour (closest to reception) and what makes a
+  clock trusted are our own rules, not text of the standard.
 - The vectors are generated, not edited by hand. They are synthetic: no captured drone, serial or position.
 - Message, pack and Wi-Fi vectors come from the Open Drone ID reference library, `opendroneid-core-c`
   (Apache-2.0). That library has no Bluetooth framing, so Bluetooth vectors are built from our reading of the

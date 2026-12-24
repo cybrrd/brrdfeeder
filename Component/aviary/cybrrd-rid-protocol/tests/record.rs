@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Macawi LLC
 //! The G2 record beyond the conformance rules: every decoded field in its place, times, absent values,
-//! frames the format has no place for, inferences, and the drop report.
+//! cut and unusual frames, inferences, and the drop report. `conformance/expected-record.json` holds
+//! the expected values that were committed before the code.
 
 mod support;
 
-use cybrrd_rid_protocol::observation::{AddressType, Controller, Phy};
+use cybrrd_rid_protocol::observation::{AddressType, Controller, EventType, Phy};
 use cybrrd_rid_protocol::record::{Channel, ChannelSource, ClockTrust, Reception, Transport};
 use serde_json::{json, Value};
 use support::{advertisement, bytes, controller, hex, reception, record, recorder, vectors};
 
 const TRANSPORTS: &str = include_str!("conformance/vectors/transports.jsonl");
+const EXPECTED: &str = include_str!("conformance/expected-record.json");
 const MESSAGES: &str =
     include_str!("../../cybrrd-rid-core/tests/conformance/vectors/messages.jsonl");
 
@@ -130,8 +132,6 @@ fn every_vector_field_is_in_its_place() {
                     // The record names a code instead of repeating it as a value.
                     ("F-LOC-STATUS", "value") => &got["raw"],
                     ("F-BID-UASID", "value") => &got["text"],
-                    // No place in the record; the state says nonconforming and the bytes are kept.
-                    ("F-BID-UASID", "data_after_null" | "non_ascii") => continue,
                     ("F-SYS-UACLASS", "category" | "class_code") => &got[key]["raw"],
                     // Scored as times below.
                     (_, "unix_seconds" | "tenths_since_hour") => continue,
@@ -141,8 +141,24 @@ fn every_vector_field_is_in_its_place() {
                 checked += 1;
             }
             // Nothing beyond what the vector gives, apart from names and rulings.
-            for value in ["value", "text", "uuid", "session_id_hex", "value_utc"] {
+            for value in [
+                "value",
+                "text",
+                "uuid",
+                "session_id_hex",
+                "value_utc",
+                "data_after_null",
+                "non_ascii",
+            ] {
                 let expected = match value {
+                    // A text field always says whether it holds either.
+                    "data_after_null" | "non_ascii" => {
+                        let text = want.get("value").is_some() && got.get("raw_hex").is_some();
+                        if text && want.get(value).is_none() {
+                            assert_eq!(got[value], false, "{id} {field} {value}");
+                        }
+                        text
+                    }
                     "text" => want.get("value").is_some() && field == "F-BID-UASID",
                     "value_utc" => want.get("unix_seconds").is_some(),
                     "value" if ["F-LOC-STATUS", "F-BID-UASID"].contains(&field.as_str()) => false,
@@ -297,48 +313,69 @@ fn a_reading_that_rests_on_a_ruling_names_it() {
     assert!(version("hdr-version-undefined").get("ambiguity").is_none());
 }
 
-/// A Location sent `tenths` into an hour, received at this time.
-fn sent_at(tenths: u16, received_at_us: u64, clock_trust: ClockTrust) -> Value {
-    let mut raw = bytes(&message_vector("loc-ordinary"));
-    raw[21..23].copy_from_slice(&tenths.to_le_bytes());
-    let r = Reception {
-        received_at_us,
-        clock_trust,
-        ..reception(0)
+fn expected(section: &str) -> Value {
+    let mut all: Value = serde_json::from_str(EXPECTED).expect("expected values");
+    all[section].take()
+}
+
+fn cases(section: &str, at_least: usize) -> Vec<Value> {
+    let cases = expected(section)["cases"].take();
+    let cases = cases.as_array().expect("cases").clone();
+    assert!(cases.len() >= at_least, "{section}: cases are missing");
+    cases
+}
+
+/// Microseconds since 1970 for a time as the record writes it, found by asking the record.
+fn microseconds(time: &str) -> u64 {
+    let raw = bytes(frame("bcn-ordinary")["hex"].as_str().expect("hex"));
+    let written = |received_at_us| {
+        let r = Reception {
+            received_at_us,
+            ..reception(0)
+        };
+        let record = recorder().wifi(&raw, &r).remove(0);
+        record["reception"]["received_at_utc"]
+            .as_str()
+            .expect("time")
+            .to_owned()
     };
-    message_with(&hex(&raw), &r)["timestamp"].clone()
+    // Times of one form sort as text, so halving the range finds it.
+    let (mut low, mut high) = (0, 4_102_444_800_000_000);
+    while low < high {
+        let middle = (low + high) / 2;
+        if written(middle).as_str() < time {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    assert_eq!(written(low), time);
+    low
 }
 
 #[test]
-fn the_location_hour_comes_from_a_trusted_clock_only() {
+fn the_location_hour_is_the_one_closest_to_reception_by_a_trusted_clock() {
     use ClockTrust::{Trusted, Unknown, Untrusted};
-    let received = support::RECEIVED_US; // 12:00:00.250
-    for (tenths, want) in [
-        (0, "2026-12-21T12:00:00.000000Z"),
-        (2, "2026-12-21T12:00:00.200000Z"),
-        // Later than now, so it belongs to the hour before.
-        (3, "2026-12-21T11:00:00.300000Z"),
-        (35_999, "2026-12-21T11:59:59.900000Z"),
-        (36_000, "2026-12-21T12:00:00.000000Z"),
-    ] {
-        let t = sent_at(tenths, received, Trusted);
-        assert_eq!(
-            (&t["state"], &t["value_utc"]),
-            (&json!("value"), &json!(want))
-        );
-        assert_eq!(t["raw"], tenths);
-        for trust in [Untrusted, Unknown] {
-            let t = sent_at(tenths, received, trust);
-            assert_eq!(t["state"], "unresolved");
-            assert!(t.get("value_utc").is_none());
-            assert_eq!(t["raw"], tenths);
+    for case in cases("location_hour", 18) {
+        let tenths = case["tenths"].as_u64().expect("tenths") as u16;
+        let received_at_us = microseconds(case["received"].as_str().expect("time"));
+        let mut raw = bytes(&message_vector("loc-ordinary"));
+        raw[21..23].copy_from_slice(&tenths.to_le_bytes());
+        for clock_trust in [Trusted, Untrusted, Unknown] {
+            let r = Reception {
+                received_at_us,
+                clock_trust,
+                ..reception(0)
+            };
+            let t = message_with(&hex(&raw), &r)["timestamp"].take();
+            let mut want = json!({"raw": tenths, "state": "unresolved", "ambiguity": "AMB-15"});
+            if clock_trust == Trusted && !case["value_utc"].is_null() {
+                want["state"] = "value".into();
+                want["value_utc"] = case["value_utc"].clone();
+            }
+            assert_eq!(t, want, "{case}");
         }
     }
-    // Exactly now is not later than now.
-    let t = sent_at(3, received + 50_000, Trusted);
-    assert_eq!(t["value_utc"], "2026-12-21T12:00:00.300000Z");
-    // No hour before the first one.
-    assert_eq!(sent_at(1, 0, Trusted)["state"], "unresolved");
 }
 
 #[test]
@@ -382,7 +419,8 @@ fn the_receiver_evidence_is_written_as_given() {
         json!({
             "received_at_utc": "2026-12-21T12:00:00.250000Z", "monotonic_ns": 5_000_000_000_u64,
             "clock_trust": "trusted", "clock_source": "gps", "transport": "wifi_beacon",
-            "rssi_dbm": -60, "channel": 6, "channel_source": "radiotap", "band": "2.4GHz",
+            "rssi_dbm": -60, "channel": 6, "frequency_mhz": 2437, "channel_source": "radiotap",
+            "band": "2.4GHz",
             "data_rate_kbps": 5_500, "raw_frame_hex": hex(&raw),
         })
     );
@@ -414,7 +452,7 @@ fn a_channel_set_by_the_receiver_is_not_evidence_against_the_sender() {
     let on = |number, frequency_mhz, source| {
         let r = Reception {
             channel: Some(Channel {
-                number,
+                number: Some(number),
                 frequency_mhz,
                 source,
             }),
@@ -480,17 +518,19 @@ fn bluetooth_framing_is_written_as_reported() {
     let full = Controller {
         address_type: Some(AddressType::Public),
         secondary_phy: Some(Phy::Le2M),
-        event_type: Some(0x01),
+        event_type: Some(EventType::Extended(0x01)),
         data_id: Some(0xABC),
         set_id: Some(7),
         secondary_length: Some(219),
+        tx_power_dbm: Some(-4),
         ..controller(&f)
     };
     let r = recorder().bluetooth(&data, full, &reception(0)).remove(0);
     assert_eq!(
         r["bt5"],
         json!({
-            "advertising_type": 1, "primary_phy": "le_coded", "secondary_phy": "le_2m",
+            "advertising_type": 1, "advertising_type_list": "hci_extended_event_type",
+            "tx_power_dbm": -4, "primary_phy": "le_coded", "secondary_phy": "le_2m",
             "address_hex": "c2005e005301", "address_type": "public", "adi_data_id": 0xABC,
             "adi_set_id": 7, "secondary_length": 219, "ad_length": 208, "ad_type": 22,
             "service_uuid": 0xFFFA, "application_code": 13, "message_counter": 48,
@@ -577,99 +617,230 @@ fn every_framing_row_names_a_part_of_the_record() {
         .collect();
     assert!(rows.len() > 30);
     let record = include_str!("../src/record.rs");
-    for row in rows.iter().filter(|r| **r != "T-NAN-SYNCBEACON") {
+    for row in rows {
         assert!(record.contains(&format!("\"{row}\"")), "{row}");
     }
 }
 
-#[test]
-fn what_the_format_has_no_place_for_is_counted_by_name() {
-    let reasons = |r: &mut cybrrd_rid_protocol::record::Recorder| -> Vec<(String, u64)> {
-        r.take_drops(0, 1).map_or_else(Vec::new, |d| {
-            d["counts"]
-                .as_array()
-                .expect("counts")
-                .iter()
-                .map(|c| {
-                    (
-                        format!(
-                            "{} {}",
-                            c["transport"].as_str().expect("text"),
-                            c["reason"].as_str().expect("text")
-                        ),
-                        c["count"].as_u64().expect("count"),
-                    )
-                })
-                .collect()
-        })
-    };
+/// The one envelope a record has.
+fn envelope(record: &Value) -> &Value {
+    let mut found = ["beacon", "nan", "nan_sync", "bt4", "bt5"]
+        .iter()
+        .filter_map(|slot| record.get(slot));
+    let envelope = found.next().expect("an envelope");
+    assert!(found.next().is_none(), "one envelope only");
+    envelope
+}
+
+/// Record a vector's frame cut to this many bytes. `None` when it was counted instead.
+fn cut(id: &str, length: usize) -> Option<Value> {
+    let mut f = frame(id);
+    let whole = f["hex"].as_str().expect("hex").to_owned();
+    f["hex"] = whole[..2 * length].into();
     let mut rec = recorder();
-    // An advertisement cut inside its framing, and a controller that gave no event type.
+    let mut records = record(&mut rec, &f, 0);
+    let dropped = rec.take_drops(0, 1);
+    assert_eq!(
+        records.len() + usize::from(dropped.is_some()),
+        1,
+        "{id} cut to {length}: a record or a reason"
+    );
+    if let Some(report) = dropped {
+        let reason = &report["counts"][0]["reason"];
+        assert!(
+            ["no_signature", "truncated"].contains(&reason.as_str().expect("reason")),
+            "{id} cut to {length}: {reason}"
+        );
+    }
+    records.pop()
+}
+
+#[test]
+fn an_absent_value_is_listed_with_its_reason() {
+    for case in cases("absent", 25) {
+        let id = case["vector"].as_str().expect("vector");
+        let whole = frame(id)["hex"].as_str().expect("hex").len() / 2;
+        let length = case["length"].as_u64().map_or_else(
+            || whole - case["from_end"].as_u64().expect("from_end") as usize,
+            |n| n as usize,
+        );
+        let r = cut(id, length).expect("a record");
+        let absent = envelope(&r).get("absent").cloned();
+        // The list is left out when nothing is absent.
+        assert_eq!(absent.unwrap_or(json!([])), case["absent"], "{case}");
+        assert_ne!(absent_and_given(&r), Some(true), "{case}");
+    }
+}
+
+/// Is any value both given and listed as absent?
+fn absent_and_given(record: &Value) -> Option<bool> {
+    let envelope = envelope(record);
+    let absent = envelope.get("absent")?.as_array().expect("a list");
+    Some(absent.iter().any(|a| {
+        let path = a["slot"].as_str().expect("slot").replace('.', "/");
+        envelope.pointer(&format!("/{path}")).is_some()
+    }))
+}
+
+#[test]
+fn a_frame_cut_anywhere_after_its_signature_gives_a_marked_record() {
+    // The first length at which each frame has shown that it is Remote ID.
+    for (id, signature) in [
+        ("bcn-ordinary", 54),
+        ("nan-ordinary", 39),
+        ("nan-sync-beacon", 42),
+        ("bt4-location-first", 4),
+        ("bt5-ordinary", 4),
+    ] {
+        let whole = frame(id)["hex"].as_str().expect("hex").to_owned();
+        for length in 1..whole.len() / 2 {
+            let r = cut(id, length);
+            assert_eq!(r.is_some(), length >= signature, "{id} cut to {length}");
+            let Some(r) = r else { continue };
+            assert_eq!(r["reception"]["raw_frame_hex"], whole[..2 * length]);
+            // Without its 7-byte extension attribute, which is optional, the NAN frame is whole.
+            let conforming = id == "nan-ordinary" && length == whole.len() / 2 - 7;
+            assert_eq!(
+                r.get("nonconformities").is_none(),
+                conforming,
+                "{id} cut to {length}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_whole_frame_that_leaves_a_value_out_says_it_was_not_sent() {
+    let absent = |r: &Value| envelope(r).get("absent").cloned().expect("a list");
+    let listed = |slots: &[(&str, &str)]| -> Value {
+        slots
+            .iter()
+            .map(|(slot, reason)| json!({"slot": slot, "reason": reason}))
+            .collect()
+    };
+    // The vendor element ends after its OUI, and the frame ends with it.
+    let mut raw = bytes(frame("bcn-ordinary")["hex"].as_str().expect("hex"));
+    raw.truncate(54);
+    raw[50] = 3;
+    let r = recorder().wifi(&raw, &reception(0)).remove(0);
+    let both = [("vendor_type", "not_sent"), ("message_counter", "not_sent")];
+    assert_eq!(absent(&r), listed(&both));
+    // The same for service data that ends after its UUID.
+    let f = frame("bt4-location-first");
+    let r = recorder()
+        .bluetooth(&[3, 0x16, 0xFA, 0xFF], controller(&f), &reception(0))
+        .remove(0);
+    let want = [
+        ("application_code", "not_sent"),
+        ("message_counter", "not_sent"),
+        ("tx_power_dbm", "not_reported"),
+    ];
+    assert_eq!(absent(&r), listed(&want));
+    // A control byte that puts another field before the service info: where the rest is, is unknown.
+    let mut raw = bytes(frame("nan-ordinary")["hex"].as_str().expect("hex"));
+    raw[41] = 0x14;
+    let r = recorder().wifi(&raw, &reception(0)).remove(0);
+    let want = [
+        ("service_info_length", "unreadable"),
+        ("message_counter", "unreadable"),
+    ];
+    assert_eq!(absent(&r), listed(&want));
+    assert!(r.get("pack").is_none() && r.get("message").is_none());
+    // An extension attribute that is whole and too short to be one.
+    let mut raw = bytes(frame("nan-ordinary")["hex"].as_str().expect("hex"));
+    raw.truncate(raw.len() - 7);
+    raw.extend([0x0E, 2, 0, 1, 0]);
+    let r = recorder().wifi(&raw, &reception(0)).remove(0);
+    assert_eq!(absent(&r), listed(&[("sdea", "unreadable")]));
+    // One without its last byte, and whole.
+    raw.truncate(raw.len() - 5);
+    raw.extend([0x0E, 3, 0, 1, 0, 2]);
+    let r = recorder().wifi(&raw, &reception(0)).remove(0);
+    let want = [("sdea.service_update_indicator", "not_sent")];
+    assert_eq!(absent(&r), listed(&want));
+    // A synchronisation beacon with no attribute but the service ID list.
+    let sync = bytes(frame("nan-sync-beacon")["hex"].as_str().expect("hex"));
+    let mut raw = sync[..42].to_vec();
+    raw[37] = 13;
+    raw.extend(&sync[sync.len() - 9..]);
+    let r = recorder().wifi(&raw, &reception(0)).remove(0);
+    let want = [
+        ("master_preference", "not_sent"),
+        ("random_factor", "not_sent"),
+        ("cluster_attribute_hex", "not_sent"),
+    ];
+    assert_eq!(absent(&r), listed(&want));
+    assert_eq!(r["nan_sync"]["announces_remote_id"], true);
+}
+
+#[test]
+fn a_synchronisation_beacon_is_recorded_as_part_of_nan() {
+    let want = expected("nan_sync_beacon");
+    let r = record(&mut recorder(), &frame("nan-sync-beacon"), 0).remove(0);
+    assert_eq!(r["nan_sync"], want["nan_sync"]);
+    assert_eq!(r["reception"]["transport"], want["transport"]);
+    assert!(r.get("nonconformities").is_none());
+    assert!(r.get("pack").is_none() && r.get("message").is_none());
+    // Another cluster that names the service is kept and marked.
+    let mut raw = bytes(frame("nan-sync-beacon")["hex"].as_str().expect("hex"));
+    raw[21] = 0;
+    let r = recorder().wifi(&raw, &reception(0)).remove(0);
+    assert_eq!(r["nan_sync"]["cluster_id_hex"], "506f9a010000");
+    assert_eq!(r["nonconformities"][0]["element"], "nan_sync");
+}
+
+#[test]
+fn an_advertising_type_names_its_list() {
     let f = frame("bt4-location-first");
     let data = bytes(f["hex"].as_str().expect("hex"));
-    for cut in [4, 5] {
-        assert!(rec
-            .bluetooth(&data[..cut], controller(&f), &reception(0))
-            .is_empty());
-    }
-    let silent = Controller {
-        event_type: None,
-        ..controller(&f)
+    let with = |event_type| {
+        let c = Controller {
+            event_type,
+            ..controller(&f)
+        };
+        recorder().bluetooth(&data, c, &reception(0)).remove(0)
     };
-    assert!(rec.bluetooth(&data, silent, &reception(0)).is_empty());
-    assert_eq!(
-        reasons(&mut rec),
-        [
-            ("bt4_legacy no_place_for:advertising_type".to_owned(), 1),
-            ("bt4_legacy no_place_for:application_code".to_owned(), 1),
-            ("bt4_legacy no_place_for:message_counter".to_owned(), 1),
-        ]
-    );
-    // Cut at every length: a record or a reason, every time, and what is recorded is what came.
-    for id in ["bcn-ordinary", "nan-ordinary"] {
-        let whole = bytes(frame(id)["hex"].as_str().expect("hex"));
-        let mut names = std::collections::BTreeSet::new();
-        for n in 1..whole.len() {
-            let records = rec.wifi(&whole[..n], &reception(0));
-            let dropped = reasons(&mut rec);
-            assert_eq!(records.len() + dropped.len(), 1, "{id} cut to {n}");
-            for r in &records {
-                assert_eq!(r["reception"]["raw_frame_hex"], hex(&whole[..n]));
-                // Without its 7-byte extension attribute, which is optional, the NAN frame is whole.
-                let conforming = id == "nan-ordinary" && n == whole.len() - 7;
-                assert_eq!(
-                    r.get("nonconformities").is_none(),
-                    conforming,
-                    "{id} cut to {n}"
-                );
-            }
-            names.extend(dropped.into_iter().map(|(name, _)| name));
+    for case in cases("advertising_type", 5) {
+        let code = case["code"].as_u64().expect("code") as u16;
+        let r = with(Some(if case["list"] == "hci_legacy_event_type" {
+            EventType::Legacy(code as u8)
+        } else {
+            EventType::Extended(code)
+        }));
+        assert_eq!(r["bt4"]["advertising_type"], case["code"]);
+        assert_eq!(r["bt4"]["advertising_type_list"], case["list"]);
+        let conforming = r.get("nonconformities").is_none();
+        assert_eq!(conforming, case["conforming"], "{case}");
+        if !conforming {
+            assert_eq!(r["nonconformities"][0]["register_id"], "T-BT4-ADVTYPE");
         }
-        let expected: &[&str] = if id == "bcn-ordinary" {
-            &["message_counter", "vendor_type"]
-        } else {
-            &[
-                "instance_id",
-                "message_counter",
-                "requestor_id",
-                "service_control",
-                "service_info_length",
-            ]
-        };
-        let transport = if id == "bcn-ordinary" {
-            "wifi_beacon"
-        } else {
-            "wifi_nan"
-        };
-        let mut want: Vec<String> = expected
-            .iter()
-            .map(|e| format!("{transport} no_place_for:{e}"))
-            .collect();
-        // Cut between two elements or attributes, what is left is an ordinary frame.
-        want.push(format!("{transport} no_signature"));
-        want.push(format!("{transport} truncated"));
-        assert_eq!(names.into_iter().collect::<Vec<_>>(), want);
     }
+    let r = with(None);
+    assert_eq!(
+        r["bt4"]["absent"],
+        json!([{"slot": "advertising_type", "reason": "not_reported"},
+               {"slot": "advertising_type_list", "reason": "not_reported"},
+               {"slot": "tx_power_dbm", "reason": "not_reported"}])
+    );
+}
+
+#[test]
+fn a_frequency_that_is_no_known_channel_is_kept() {
+    let raw = bytes(frame("bcn-ordinary")["hex"].as_str().expect("hex"));
+    let r = Reception {
+        channel: Some(Channel {
+            number: None,
+            frequency_mhz: 2400,
+            source: ChannelSource::Radiotap,
+        }),
+        ..reception(0)
+    };
+    let r = recorder().wifi(&raw, &r)[0]["reception"].clone();
+    assert!(r.get("channel").is_none());
+    assert_eq!(
+        (&r["frequency_mhz"], &r["channel_source"], &r["band"]),
+        (&json!(2400), &json!("radiotap"), &json!("2.4GHz"))
+    );
 }
 
 #[test]
@@ -760,6 +931,7 @@ fn an_inference_points_at_the_observation_it_rests_on() {
             "kind": "earlier_basic_id",
             "basis": format!("address c2005e005301 sent Basic ID message {raw} 1.500 s before this advertisement"),
             "related_observation_ids": [of(&first)],
+            "basic_id_raw_hex": raw,
         }])
     );
     // The latest observation of that message, not the first.
@@ -769,18 +941,19 @@ fn an_inference_points_at_the_observation_it_rests_on() {
         joined["inferences"][0]["related_observation_ids"],
         json!([of(&again)])
     );
-    // Heard, but not recorded: the conclusion stands and points at nothing.
+    // A controller that gives no advertising type no longer costs the record, or the link to it.
     let data = bytes(id["hex"].as_str().expect("hex"));
     let silent = Controller {
         event_type: None,
         ..controller(id)
     };
-    assert!(rec.bluetooth(&data, silent, &reception(40)).is_empty());
+    let heard = rec.bluetooth(&data, silent, &reception(40)).remove(0);
     let joined = record(&mut rec, loc, 50).remove(0);
     assert_eq!(joined["inferences"].as_array().expect("one").len(), 1);
-    assert!(joined["inferences"][0]
-        .get("related_observation_ids")
-        .is_none());
+    assert_eq!(
+        joined["inferences"][0]["related_observation_ids"],
+        json!([of(&heard)])
+    );
     // A minute after it was last heard, nothing is concluded.
     assert!(record(&mut rec, loc, 640)
         .remove(0)

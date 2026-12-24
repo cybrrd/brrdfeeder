@@ -7,7 +7,9 @@
 #[path = "../tests/support/mod.rs"]
 mod support;
 
-use serde_json::json;
+use cybrrd_rid_protocol::observation::{Controller, EventType};
+use cybrrd_rid_protocol::record::{Channel, ChannelSource, ClockTrust, Reception};
+use serde_json::{json, Value};
 
 fn main() {
     let folder = std::env::args().nth(1);
@@ -52,6 +54,64 @@ fn main() {
                 "{}",
                 json!({"vector": id, "class": "DropReport", "record": report})
             );
+        }
+    }
+    if folder.is_none() {
+        unusual(&transports);
+    }
+}
+
+/// The public vectors again, as a schema check needs them: cut at every length, and with what a
+/// receiver may say or not say about them.
+fn unusual(transports: &str) {
+    let print = |id: &Value, records: Vec<Value>| {
+        for record in records {
+            println!(
+                "{}",
+                json!({"vector": id, "class": "RidObservation", "record": record})
+            );
+        }
+    };
+    let mut recorder = support::recorder();
+    for v in support::vectors(transports) {
+        let frame = &v["frames"][0];
+        let hex = frame["hex"].as_str().expect("hex");
+        for length in 1..hex.len() / 2 {
+            let mut cut = frame.clone();
+            cut["hex"] = hex[..2 * length].into();
+            print(&v["id"], support::record(&mut recorder, &cut, 0));
+        }
+        let data = support::bytes(hex);
+        if frame.get("phy").is_some() {
+            for event_type in [None, Some(EventType::Legacy(3))] {
+                let c = Controller {
+                    event_type,
+                    tx_power_dbm: Some(-4),
+                    ..support::controller(frame)
+                };
+                print(
+                    &v["id"],
+                    recorder.bluetooth(&data, c, &support::reception(0)),
+                );
+            }
+        } else {
+            for (clock_trust, clock_source) in [
+                (ClockTrust::Trusted, "network"),
+                (ClockTrust::Untrusted, "system"),
+                (ClockTrust::Unknown, "system"),
+            ] {
+                let r = Reception {
+                    clock_trust,
+                    clock_source,
+                    channel: Some(Channel {
+                        number: None,
+                        frequency_mhz: 2400,
+                        source: ChannelSource::Radiotap,
+                    }),
+                    ..support::reception(0)
+                };
+                print(&v["id"], recorder.wifi(&data, &r));
+            }
         }
     }
 }

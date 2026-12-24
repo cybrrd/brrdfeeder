@@ -6,17 +6,45 @@
 //! decision. See `cybrrd_rid_protocol::record`.
 
 use crate::clock_discipline::TimeTrust;
-use cybrrd_rid_protocol::observation::{AddressType, Controller, Phy};
+use cybrrd_rid_protocol::observation::{AddressType, Controller, EventType, Phy};
 use cybrrd_rid_protocol::record::{Channel, ChannelSource, ClockTrust, Reception};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// The two clocks, read at capture. `monotonic` counts from the start of the recorder.
-pub fn reception(received: SystemTime, monotonic: Duration, trust: &TimeTrust) -> Reception {
-    // The only thing that vouches for the clock is agreement with GPS.
-    let (clock_trust, clock_source) = if trust.is_trusted() {
-        (ClockTrust::Trusted, "gps")
-    } else {
-        (ClockTrust::Untrusted, "system")
+/// Does the kernel say a time service keeps the clock synchronised? `None` when it does not answer.
+///
+/// The kernel cannot say which service, or what that service follows. On these units it is the host's
+/// network time service. The call only reads, and needs no privilege.
+pub fn kernel_synchronised() -> Option<bool> {
+    // SAFETY: `timex` is plain integers, for which zero is valid, and `modes` 0 changes nothing.
+    let mut state: libc::timex = unsafe { std::mem::zeroed() };
+    // SAFETY: `state` is a valid `timex` for the length of the call.
+    let result = unsafe { libc::adjtimex(&mut state) };
+    synchronised(result, state.maxerror)
+}
+
+/// The kernel holds the largest possible error at 16 s from boot, and again after every step of the
+/// clock, whatever a battery clock said. Only a time service lowers it. Without one it climbs back.
+/// The return value is not used: some services leave the unsynchronised flag set on purpose, to keep
+/// the kernel from writing the battery clock.
+fn synchronised(result: libc::c_int, max_error_us: libc::c_long) -> Option<bool> {
+    const LIMIT_US: libc::c_long = 16_000_000;
+    (result != -1).then_some(max_error_us < LIMIT_US)
+}
+
+/// The two clocks, read at capture. `monotonic` counts from the start of the recorder, and `kernel`
+/// is [`kernel_synchronised`].
+pub fn reception(
+    received: SystemTime,
+    monotonic: Duration,
+    gps: &TimeTrust,
+    kernel: Option<bool>,
+) -> Reception {
+    // This judges the record's clock only. What the engine reports about its clock is unchanged.
+    let (clock_trust, clock_source) = match (gps.is_trusted(), kernel) {
+        (true, _) => (ClockTrust::Trusted, "gps"),
+        (false, Some(true)) => (ClockTrust::Trusted, "network"),
+        (false, Some(false)) => (ClockTrust::Untrusted, "system"),
+        (false, None) => (ClockTrust::Unknown, "system"),
     };
     let since_1970 = received.duration_since(UNIX_EPOCH).unwrap_or_default();
     Reception {
@@ -63,24 +91,31 @@ pub fn wifi<'a>(
         .rate
         .map(|r| (r.value * 1000.0) as u32)
         .filter(|kbps| *kbps != 0);
-    let measured = header.channel.map(|c| u32::from(c.freq));
+    // Zero megahertz is a header that names no channel.
+    let measured = header
+        .channel
+        .map(|c| u32::from(c.freq))
+        .filter(|mhz| *mhz != 0);
     reception.channel = match measured {
-        Some(frequency_mhz) => {
-            crate::nl80211::freq_mhz_to_channel(frequency_mhz).map(|number| Channel {
-                number,
-                frequency_mhz,
-                source: ChannelSource::Radiotap,
-            })
-        }
+        Some(frequency_mhz) => Some(Channel {
+            number: crate::nl80211::freq_mhz_to_channel(frequency_mhz),
+            frequency_mhz,
+            source: ChannelSource::Radiotap,
+        }),
         None => configured.and_then(|number| {
             Some(Channel {
-                number,
+                number: Some(number),
                 frequency_mhz: crate::nl80211::channel_to_freq_mhz(number).ok()?,
                 source: ChannelSource::Configured,
             })
         }),
     };
     Ok((frame, reception))
+}
+
+/// A power in dBm, where 127 means the controller does not know it.
+fn known(byte: u8) -> Option<i8> {
+    Some(byte as i8).filter(|dbm| *dbm != 127)
 }
 
 /// The controller's report for one extended advertising report header (HCI event 0x3E, subevent
@@ -106,18 +141,18 @@ pub fn extended_report(h: &[u8; 24]) -> Option<(Controller, Option<i32>)> {
         extended: event_type & 0x10 == 0,
         primary_phy: phy(h[9])?,
         secondary_phy: phy(h[10]),
-        event_type: Some(event_type),
+        event_type: Some(EventType::Extended(event_type)),
         // The report has the set ID, but neither the data ID nor the secondary packet length.
         data_id: None,
         set_id: (h[11] != 0xFF).then_some(h[11]),
         secondary_length: None,
+        tx_power_dbm: known(h[12]),
     };
-    let rssi = h[13] as i8;
-    Some((controller, (rssi != 127).then_some(i32::from(rssi))))
+    Some((controller, known(h[13]).map(i32::from)))
 }
 
-/// The same for one legacy advertising report (subevent 0x02), from its first eight bytes. These
-/// use another list of event types, so none is given rather than a converted one.
+/// The same for one legacy advertising report (subevent 0x02), from its first eight bytes. These use
+/// another list of event types, which is named with the code.
 pub fn legacy_report(h: &[u8; 8]) -> Controller {
     let mut address = [h[2], h[3], h[4], h[5], h[6], h[7]];
     address.reverse();
@@ -131,10 +166,11 @@ pub fn legacy_report(h: &[u8; 8]) -> Controller {
         extended: false,
         primary_phy: Phy::Le1M,
         secondary_phy: None,
-        event_type: None,
+        event_type: Some(EventType::Legacy(h[0])),
         data_id: None,
         set_id: None,
         secondary_length: None,
+        tx_power_dbm: None,
     }
 }
 
@@ -144,6 +180,8 @@ mod tests {
     use cybrrd_rid_protocol::record::Recorder;
     use serde_json::{json, Value};
 
+    const EXPECTED: &str =
+        include_str!("../../cybrrd-rid-protocol/tests/conformance/expected-record.json");
     const TRANSPORTS: &str =
         include_str!("../../cybrrd-rid-protocol/tests/conformance/vectors/transports.jsonl");
 
@@ -161,6 +199,7 @@ mod tests {
             UNIX_EPOCH + Duration::from_micros(1_797_854_400_250_000),
             Duration::from_nanos(7),
             &TimeTrust::new(),
+            Some(false),
         )
     }
 
@@ -190,7 +229,7 @@ mod tests {
             json!({
                 "received_at_utc": "2026-12-21T12:00:00.250000Z", "monotonic_ns": 7,
                 "clock_trust": "untrusted", "clock_source": "system",
-                "transport": "wifi_beacon", "rssi_dbm": -61, "channel": 6,
+                "transport": "wifi_beacon", "rssi_dbm": -61, "channel": 6, "frequency_mhz": 2437,
                 "channel_source": "radiotap", "band": "2.4GHz", "data_rate_kbps": 5500,
                 "raw_frame_hex": hex::encode(&frame),
             })
@@ -212,17 +251,27 @@ mod tests {
         assert_eq!(
             channel(Some(149)),
             Some(Channel {
-                number: 149,
+                number: Some(149),
                 frequency_mhz: 5745,
                 source: ChannelSource::Configured
             })
         );
         // Zero is how the scheduler says it does not know.
         assert_eq!(channel(Some(0)), None);
-        // A measured frequency with no channel number is not replaced by the configured one.
+        // A measured frequency with no channel number is kept, not replaced by the configured one.
         let odd = packet(0, 0, 2400, -61, &frame);
-        let r = wifi(&odd, Some(6), clocks()).unwrap().1;
-        assert_eq!((r.channel, r.data_rate_kbps), (None, None));
+        let (read, r) = wifi(&odd, Some(6), clocks()).unwrap();
+        assert_eq!(r.data_rate_kbps, None);
+        let record = recorder().wifi(read, &r).remove(0);
+        let reception = &record["reception"];
+        assert_eq!(reception["frequency_mhz"], 2400);
+        assert_eq!(reception["channel_source"], "radiotap");
+        assert!(reception.get("channel").is_none());
+        // Zero megahertz names none.
+        let blank = packet(0, 0, 0, -61, &frame);
+        assert_eq!(wifi(&blank, None, clocks()).unwrap().1.channel, None);
+        let r = wifi(&blank, Some(6), clocks()).unwrap().1;
+        assert_eq!(r.channel.unwrap().source, ChannelSource::Configured);
     }
 
     #[test]
@@ -232,7 +281,7 @@ mod tests {
         raw.extend_from_slice(&[1, 2, 3, 4]);
         let (read, r) = wifi(&raw, None, clocks()).unwrap();
         assert_eq!(read, frame);
-        assert_eq!(r.channel.unwrap().number, 149);
+        assert_eq!(r.channel.unwrap().number, Some(149));
         raw[8] = 0x50;
         assert_eq!(wifi(&raw, None, clocks()).unwrap_err(), "bad_fcs");
         let short = packet(0x10, 2, 2437, -70, &[1, 2, 3]);
@@ -244,20 +293,54 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_is_trusted_only_once_gps_agrees() {
-        let trust = TimeTrust::new();
-        let at = |t: &TimeTrust| {
-            let r = reception(SystemTime::now(), Duration::ZERO, t);
-            (r.clock_trust, r.clock_source)
-        };
-        assert_eq!(at(&trust), (ClockTrust::Untrusted, "system"));
+    fn a_clock_is_trusted_when_gps_or_the_kernel_vouches_for_it() {
+        let expected: Value = serde_json::from_str(EXPECTED).unwrap();
+        let (unset, set) = (TimeTrust::new(), TimeTrust::new());
         let policy = crate::node_config::ClockYaml::default();
         let ms = |t: SystemTime| t.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
         let start = ms(SystemTime::now());
         for n in 0..i64::from(policy.consistent_fixes) {
-            crate::clock_discipline::discipline_from_gps(start + n, &trust, &policy);
+            crate::clock_discipline::discipline_from_gps(start + n, &set, &policy);
         }
-        assert_eq!(at(&trust), (ClockTrust::Trusted, "gps"));
+        let cases = expected["clock"]["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 6);
+        for case in cases {
+            let gps = if case["gps"] == true { &set } else { &unset };
+            let kernel = case["kernel"].as_bool();
+            let r = reception(SystemTime::now(), Duration::ZERO, gps, kernel);
+            let trust = match r.clock_trust {
+                ClockTrust::Trusted => "trusted",
+                ClockTrust::Untrusted => "untrusted",
+                ClockTrust::Unknown => "unknown",
+            };
+            assert_eq!(
+                (trust, r.clock_source),
+                (
+                    case["trust"].as_str().unwrap(),
+                    case["source"].as_str().unwrap()
+                ),
+                "{case}"
+            );
+        }
+        // The kernel's word is the record's alone: the engine's own clock report does not take it.
+        assert!(!unset.is_trusted());
+    }
+
+    #[test]
+    fn the_kernel_is_believed_only_while_a_time_service_keeps_the_clock() {
+        let expected: Value = serde_json::from_str(EXPECTED).unwrap();
+        let cases = expected["clock"]["kernel_cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 6);
+        for case in cases {
+            let number = |key: &str| case[key].as_i64().unwrap();
+            assert_eq!(
+                synchronised(number("result") as i32, number("maxerror")),
+                case["synchronised"].as_bool(),
+                "{case}"
+            );
+        }
+        // Whatever this machine's clock is, its kernel answers.
+        assert!(kernel_synchronised().is_some());
     }
 
     #[test]
@@ -265,7 +348,7 @@ mod tests {
         let mut h = [0u8; 24];
         h[2] = 1;
         h[3..9].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
-        (h[9], h[10], h[11], h[13]) = (3, 2, 9, (-80_i8) as u8);
+        (h[9], h[10], h[11], h[12], h[13]) = (3, 2, 9, (-4_i8) as u8, (-80_i8) as u8);
         let (c, rssi) = extended_report(&h).unwrap();
         assert_eq!(
             c,
@@ -275,17 +358,19 @@ mod tests {
                 extended: true,
                 primary_phy: Phy::LeCoded,
                 secondary_phy: Some(Phy::Le2M),
-                event_type: Some(0),
+                event_type: Some(EventType::Extended(0)),
                 data_id: None,
                 set_id: Some(9),
                 secondary_length: None,
+                tx_power_dbm: Some(-4),
             }
         );
         assert_eq!(rssi, Some(-80));
-        (h[0], h[2], h[9], h[10], h[11], h[13]) = (0x10, 0xFF, 1, 0, 0xFF, 127);
+        (h[0], h[2], h[9], h[10], h[11], h[12], h[13]) = (0x10, 0xFF, 1, 0, 0xFF, 127, 127);
         let (c, rssi) = extended_report(&h).unwrap();
         assert!(!c.extended);
-        assert_eq!(c.event_type, Some(0x10));
+        assert_eq!(c.event_type, Some(EventType::Extended(0x10)));
+        assert_eq!(c.tx_power_dbm, None);
         assert_eq!(
             (c.address_type, c.secondary_phy, c.set_id, rssi),
             (None, None, None, None)
@@ -305,7 +390,7 @@ mod tests {
         assert_eq!((c.extended, c.primary_phy), (false, Phy::Le1M));
         assert_eq!(
             (c.address_type, c.event_type),
-            (Some(AddressType::Random), None)
+            (Some(AddressType::Random), Some(EventType::Legacy(3)))
         );
         h[1] = 0;
         assert_eq!(legacy_report(&h).address_type, Some(AddressType::Public));

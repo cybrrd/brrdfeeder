@@ -6,7 +6,7 @@
 use cybrrd_rid_core::message::FieldState;
 use cybrrd_rid_protocol::observation::{
     observe_bluetooth, observe_wifi, AddressType, BeaconFrame, BluetoothDecoder, Content,
-    Controller, Envelope, Inference, NotRemoteId, Observation, Phy,
+    Controller, Envelope, EventType, Inference, NotRemoteId, Observation, Phy,
 };
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -58,6 +58,7 @@ fn controller(extended: bool) -> Controller {
         data_id: None,
         set_id: None,
         secondary_length: None,
+        tx_power_dbm: None,
     }
 }
 
@@ -506,10 +507,11 @@ fn what_the_controller_reports_is_carried_and_judged() {
         extended: true,
         primary_phy: Phy::LeCoded,
         secondary_phy: Some(Phy::LeCoded),
-        event_type: Some(0),
+        event_type: Some(EventType::Extended(0)),
         data_id: Some(0xABC),
         set_id: Some(7),
         secondary_length: Some(19 + 8 * 25),
+        tx_power_dbm: None,
     };
     let o = one(observe_bluetooth(&ad, full));
     assert!(o.nonconformities.is_empty());
@@ -532,19 +534,33 @@ fn what_the_controller_reports_is_carried_and_judged() {
         (with(|c| c.secondary_length = Some(0)), "T-BT5-LENGTH"),
         (with(|c| c.primary_phy = Phy::Le1M), "T-BT5-PHY"),
         (with(|c| c.secondary_phy = Some(Phy::Le2M)), "T-BT5-PHY"),
-        (with(|c| c.event_type = Some(0x01)), "T-BT5-ADVTYPE"),
-        (with(|c| c.event_type = Some(0x02)), "T-BT5-ADVTYPE"),
-        (with(|c| c.event_type = Some(0x10)), "T-BT5-ADVTYPE"),
+        (
+            with(|c| c.event_type = Some(EventType::Extended(0x01))),
+            "T-BT5-ADVTYPE",
+        ),
+        (
+            with(|c| c.event_type = Some(EventType::Extended(0x02))),
+            "T-BT5-ADVTYPE",
+        ),
+        (
+            with(|c| c.event_type = Some(EventType::Extended(0x10))),
+            "T-BT5-ADVTYPE",
+        ),
+        // A legacy report cannot describe extended advertising.
+        (
+            with(|c| c.event_type = Some(EventType::Legacy(0))),
+            "T-BT5-ADVTYPE",
+        ),
     ] {
         assert_eq!(got, [want]);
     }
     // Data status bits say how the report was split up, not what kind of advertising it is.
-    assert!(with(|c| c.event_type = Some(0x20)).is_empty());
+    assert!(with(|c| c.event_type = Some(EventType::Extended(0x20))).is_empty());
 
     let ad = location();
     let legacy = Controller {
         primary_phy: Phy::Le1M,
-        event_type: Some(0x10),
+        event_type: Some(EventType::Extended(0x10)),
         address_type: Some(AddressType::Random),
         ..controller(false)
     };
@@ -554,14 +570,14 @@ fn what_the_controller_reports_is_carried_and_judged() {
     for (c, want) in [
         (
             Controller {
-                event_type: Some(0x13),
+                event_type: Some(EventType::Extended(0x13)),
                 ..legacy
             },
             "T-BT4-ADVTYPE",
         ),
         (
             Controller {
-                event_type: Some(0),
+                event_type: Some(EventType::Extended(0)),
                 ..legacy
             },
             "T-BT4-ADVTYPE",

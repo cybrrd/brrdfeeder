@@ -281,6 +281,7 @@ fn a_report_gives_the_g2_record_its_framing() {
         std::time::SystemTime::now(),
         std::time::Duration::ZERO,
         &crate::clock_discipline::TimeTrust::new(),
+        None,
     );
     let mut recorder = Recorder::new("test-node", "0.0.0-test", || [7; 16]);
     let mut record = |id: &str, mut h: [u8; 24]| {
@@ -305,6 +306,7 @@ fn a_report_gives_the_g2_record_its_framing() {
     let bt5 = &r["bt5"];
     assert_eq!(r["reception"]["transport"], "bt5_long_range");
     assert_eq!(bt5["advertising_type"], 0);
+    assert_eq!(bt5["advertising_type_list"], "hci_extended_event_type");
     assert_eq!(bt5["primary_phy"], "le_coded");
     assert_eq!(bt5["secondary_phy"], "le_coded");
     assert_eq!(bt5["address_hex"], "010203040506");
@@ -321,7 +323,7 @@ fn a_report_gives_the_g2_record_its_framing() {
     assert_eq!(r["bt4"]["phy"], "le_1m");
     assert!(r.get("nonconformities").is_none());
 
-    // A legacy report has no event type in this form. The frame is counted, not given one.
+    // A legacy report uses another list of event types, and the record names it.
     let ad = data("bt4-location-first");
     let mut p = vec![4, 0x3e, 0, 2, 1, 3, 1, 6, 5, 4, 3, 2, 1, ad.len() as u8];
     p.extend(&ad);
@@ -331,10 +333,9 @@ fn a_report_gives_the_g2_record_its_framing() {
     let c = ads[0].controller.unwrap();
     assert_eq!(c.address, [1, 2, 3, 4, 5, 6]);
     assert_eq!(Transport::of_bluetooth(&c), Transport::Bluetooth4);
-    assert!(recorder.bluetooth(&ads[0].ad, c, &received).is_empty());
-    let drops = recorder.take_drops(0, 1).unwrap();
-    assert_eq!(
-        drops["counts"][0]["reason"],
-        "no_place_for:advertising_type"
-    );
+    let r = recorder.bluetooth(&ads[0].ad, c, &received).remove(0);
+    assert_eq!(r["bt4"]["advertising_type"], 3);
+    assert_eq!(r["bt4"]["advertising_type_list"], "hci_legacy_event_type");
+    assert!(r.get("nonconformities").is_none());
+    assert!(recorder.take_drops(0, 1).is_none());
 }

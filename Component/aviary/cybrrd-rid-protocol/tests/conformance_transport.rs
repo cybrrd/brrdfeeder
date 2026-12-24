@@ -21,7 +21,7 @@ use cybrrd_rid_core::message::{Body, FieldState, Id};
 use cybrrd_rid_protocol::ble::{self, BleDecoder, BleMeta, BlePhy};
 use cybrrd_rid_protocol::observation::{
     observe_wifi, AddressType, BeaconFrame, BluetoothDecoder, Content, Controller, Envelope,
-    Inference, Observation, Phy,
+    EventType, Inference, Observation, Phy,
 };
 use cybrrd_rid_protocol::router::ingest_frame;
 use serde_json::{json, Value};
@@ -220,7 +220,10 @@ fn framing(o: &Observation) -> BTreeMap<&'static str, Value> {
             json!({"cluster": colons(&s.cluster_id)}),
         )]),
         Envelope::Bluetooth4(b) => BTreeMap::from([
-            ("T-BT4-ADVTYPE", json!(b.controller.event_type)),
+            (
+                "T-BT4-ADVTYPE",
+                json!(b.controller.event_type.map(event_code)),
+            ),
             (
                 "T-BT4-TXADD",
                 json!(b.controller.address_type.map(address_type)),
@@ -241,7 +244,10 @@ fn framing(o: &Observation) -> BTreeMap<&'static str, Value> {
             ("T-BT4-PHY", phy_name(b.controller.primary_phy).into()),
         ]),
         Envelope::Bluetooth5(b) => BTreeMap::from([
-            ("T-BT5-ADVTYPE", json!(b.controller.event_type)),
+            (
+                "T-BT5-ADVTYPE",
+                json!(b.controller.event_type.map(event_code)),
+            ),
             ("T-BT5-PHY", phy_name(b.controller.primary_phy).into()),
             (
                 "T-BT5-ADVA",
@@ -263,6 +269,13 @@ fn framing(o: &Observation) -> BTreeMap<&'static str, Value> {
             ("T-BT5-PACK", pack_value(&o.content)),
             ("T-BT5-LENGTH", json!(b.controller.secondary_length)),
         ]),
+    }
+}
+
+fn event_code(kind: EventType) -> u16 {
+    match kind {
+        EventType::Extended(bits) => bits,
+        EventType::Legacy(code) => code.into(),
     }
 }
 
@@ -292,6 +305,7 @@ fn controller(f: &Value) -> Controller {
         data_id: None,
         set_id: None,
         secondary_length: None,
+        tx_power_dbm: None,
     }
 }
 

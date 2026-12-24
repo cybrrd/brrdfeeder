@@ -247,8 +247,9 @@ fn g2_records_match_preregistered_predictions() {
                     .collect();
                 score(
                     "RX-RAW",
+                    // Only a synchronisation beacon has no message to keep.
                     reception["raw_frame_hex"] == hex
-                        && !messages.is_empty()
+                        && messages.is_empty() == r.get("nan_sync").is_some()
                         && messages
                             .iter()
                             .all(|m| hex.contains(m["raw_hex"].as_str().expect("raw"))),
@@ -267,6 +268,8 @@ fn g2_records_match_preregistered_predictions() {
                 } else {
                     let (slot, transport) = if hex.starts_with("d0") {
                         ("nan", "wifi_nan")
+                    } else if v["transport"] == "nan" {
+                        ("nan_sync", "wifi_nan")
                     } else {
                         ("beacon", "wifi_beacon")
                     };
@@ -291,11 +294,11 @@ fn g2_records_match_preregistered_predictions() {
                 score(
                     "OWNER-VERSION-STAMP",
                     r["ecologee_protocol"] == "RemoteID_F3411_22a"
-                        && r["ecologee_protocol_version"] == "0.1.0",
+                        && r["ecologee_protocol_version"] == "0.2.0",
                 );
                 score(
                     "TGN-4.4-VERSION",
-                    r["generation"] == "G2" && r["ecologee_protocol_version"] == "0.1.0",
+                    r["generation"] == "G2" && r["ecologee_protocol_version"] == "0.2.0",
                 );
                 for (_, lat, lon) in systems.iter().filter(|(h, _, _)| hex.contains(h.as_str())) {
                     let near = |got: &Value, want: &Value| {

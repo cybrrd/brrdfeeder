@@ -3,18 +3,18 @@
 //! The G2 record: one received Remote ID payload, complete, with the receiver's own evidence.
 //!
 //! [`Recorder`] takes each candidate frame with its [`Reception`] and gives back records of the
-//! protocol `RemoteID_F3411_22a`. Every field keeps its raw code, state and decoded value. What the
-//! receiver did not report is absent, never filled in.
+//! protocol `RemoteID_F3411_22a`. Every field keeps its raw code, state and decoded value. A framing
+//! value that a cut or unusual frame does not have, or that the radio did not report, is listed as
+//! absent with the reason. None is ever filled in.
 //!
-//! A frame that gives no record is counted with a reason, and [`Recorder::take_drops`] reports the
-//! counts. That includes a payload the record format has no place for: the format requires some
-//! framing values that a cut or unusual frame does not have, and none is made up to fill the gap.
+//! A frame without Remote ID gives no record. It is counted with a reason, and
+//! [`Recorder::take_drops`] reports the counts.
 //!
 //! Building a record sends nothing. The engine still sends the older one, [`crate::models`].
 
 use crate::observation::{
     observe_wifi, AddressType, Beacon, Bluetooth, BluetoothDecoder, Content, Controller, Envelope,
-    Inference, Nan, NotRemoteId, Observation, Phy,
+    EventType, Inference, Nan, NanSyncBeacon, NotRemoteId, Observation, Phy,
 };
 use cybrrd_rid_core::message::{
     BasicId, Body, Code, FieldState, Id, Location, Message, Number, System, Text, Timestamp,
@@ -27,9 +27,9 @@ use std::time::{Duration, Instant};
 
 pub const PROTOCOL: &str = "RemoteID_F3411_22a";
 /// The version of the record format these records conform to.
-pub const PROTOCOL_VERSION: &str = "0.1.0";
+pub const PROTOCOL_VERSION: &str = "0.2.0";
 
-const HOUR_US: u64 = 3_600_000_000;
+const HOUR_US: i64 = 3_600_000_000;
 /// 128 addresses with 16 ID types each: as many as [`BluetoothDecoder`] can hold.
 const REMEMBERED: usize = 128 * 16;
 
@@ -87,7 +87,8 @@ pub enum ChannelSource {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Channel {
-    pub number: u32,
+    /// `None` when the frequency is not a channel the receiver has a number for.
+    pub number: Option<u32>,
     pub frequency_mhz: u32,
     pub source: ChannelSource,
 }
@@ -100,15 +101,12 @@ pub struct Reception {
     /// A clock that never steps, on the same base for every frame of one [`Recorder`].
     pub monotonic_ns: u64,
     pub clock_trust: ClockTrust,
-    /// What set the clock.
+    /// What vouches for the clock: `gps`, `network`, or `system` when nothing does.
     pub clock_source: &'static str,
     pub rssi_dbm: Option<i32>,
     pub channel: Option<Channel>,
     pub data_rate_kbps: Option<u32>,
 }
-
-/// A value the record format requires and the frame does not have.
-struct NoPlace(&'static str);
 
 struct Earlier {
     address: [u8; 6],
@@ -217,13 +215,10 @@ impl Recorder {
                 return Vec::new();
             }
         };
-        let mut records = Vec::new();
-        for o in &observations {
-            match self.record(transport, reception, o) {
-                Ok(record) => records.push(record),
-                Err(NoPlace(what)) => self.drop_frame(transport, &format!("no_place_for:{what}")),
-            }
-        }
+        let records: Vec<Value> = observations
+            .iter()
+            .map(|o| self.record(transport, reception, o))
+            .collect();
         // Payloads of one frame share its number, so a gap means records were lost.
         self.sequence += u64::from(!records.is_empty());
         records
@@ -234,7 +229,7 @@ impl Recorder {
         transport: Transport,
         reception: &Reception,
         o: &Observation<'_>,
-    ) -> Result<Value, NoPlace> {
+    ) -> Value {
         let messages = o.content.messages();
         let sent = messages.iter().filter_map(|m| match (o.envelope, m.body) {
             (Envelope::Bluetooth4(b) | Envelope::Bluetooth5(b), Body::BasicId(_)) => {
@@ -243,13 +238,13 @@ impl Recorder {
             _ => None,
         });
         let sent: Vec<_> = sent.collect();
-        // Forget them first: if this payload cannot be recorded, no observation holds the latest.
+        // Only the latest observation of each is the origin of a later inference.
         for (address, message) in &sent {
             self.earlier
                 .retain(|e| e.address != *address || e.message[1] >> 4 != message[1] >> 4);
         }
 
-        let (slot, envelope) = envelope(&o.envelope)?;
+        let (slot, envelope) = envelope(&o.envelope);
         let observation_id = uuid4((self.random)());
         let mut record = json!({
             "ecologee_protocol": PROTOCOL,
@@ -298,7 +293,7 @@ impl Recorder {
                 observation_id: observation_id.clone(),
             });
         }
-        Ok(record)
+        record
     }
 
     fn inference(&self, inference: &Inference) -> Value {
@@ -313,6 +308,7 @@ impl Recorder {
                 "address {} sent Basic ID message {} {:.3} s before this advertisement",
                 hex(address), hex(message), age.as_secs_f64()
             ),
+            "basic_id_raw_hex": hex(message),
         });
         let found = self
             .earlier
@@ -332,6 +328,11 @@ fn put(object: &mut Value, key: &str, value: Option<impl Into<Value>>) {
 }
 
 fn reception_value(transport: Transport, r: &Reception, o: &Observation<'_>) -> Value {
+    // This beacon is part of NAN, though the frame that carries it is an ordinary one.
+    let transport = match o.envelope {
+        Envelope::NanSyncBeacon(_) => Transport::Nan,
+        _ => transport,
+    };
     let mut value = json!({
         "received_at_utc": utc(r.received_at_us),
         "monotonic_ns": r.monotonic_ns,
@@ -347,7 +348,8 @@ fn reception_value(transport: Transport, r: &Reception, o: &Observation<'_>) -> 
     put(&mut value, "rssi_dbm", r.rssi_dbm);
     put(&mut value, "data_rate_kbps", r.data_rate_kbps);
     if let Some(c) = r.channel {
-        value["channel"] = c.number.into();
+        put(&mut value, "channel", c.number);
+        value["frequency_mhz"] = c.frequency_mhz.into();
         value["channel_source"] = match c.source {
             ChannelSource::Radiotap => "radiotap",
             ChannelSource::Configured => "configured",
@@ -379,34 +381,75 @@ const fn phy(phy: Phy) -> &'static str {
     }
 }
 
+/// An envelope's values. One that was not received is listed as absent, with the reason.
+struct Slots {
+    given: Value,
+    absent: Vec<Value>,
+}
+
+/// Why a value a whole frame would hold is missing.
+const fn missing(cut: bool) -> &'static str {
+    if cut {
+        "cut_short"
+    } else {
+        "not_sent"
+    }
+}
+
+const NOT_REPORTED: &str = "not_reported";
+
+impl Slots {
+    const fn new(given: Value) -> Self {
+        Self {
+            given,
+            absent: Vec::new(),
+        }
+    }
+
+    fn put(&mut self, slot: &str, value: Option<impl Into<Value>>, otherwise: &str) {
+        match value {
+            Some(value) => self.given[slot] = value.into(),
+            None => self.absent.push(json!({"slot": slot, "reason": otherwise})),
+        }
+    }
+
+    fn finish(mut self) -> Value {
+        if !self.absent.is_empty() {
+            self.given["absent"] = self.absent.into();
+        }
+        self.given
+    }
+}
+
 /// The envelope's place in the record, and its value.
-fn envelope(envelope: &Envelope<'_>) -> Result<(&'static str, Value), NoPlace> {
-    Ok(match envelope {
-        Envelope::Beacon(b) => ("beacon", beacon(b)?),
-        Envelope::Nan(n) => ("nan", nan(n)?),
+fn envelope(envelope: &Envelope<'_>) -> (&'static str, Value) {
+    match envelope {
+        Envelope::Beacon(b) => ("beacon", beacon(b)),
+        Envelope::Nan(n) => ("nan", nan(n)),
+        Envelope::NanSyncBeacon(s) => ("nan_sync", nan_sync(s)),
         Envelope::Bluetooth4(b) => {
-            let mut value = bluetooth(b)?;
-            value["phy"] = phy(b.controller.primary_phy).into();
-            ("bt4", value)
+            let mut slots = bluetooth(b);
+            slots.given["phy"] = phy(b.controller.primary_phy).into();
+            slots.put("tx_power_dbm", b.controller.tx_power_dbm, NOT_REPORTED);
+            ("bt4", slots.finish())
         }
         Envelope::Bluetooth5(b) => {
             let c = &b.controller;
-            let mut value = bluetooth(b)?;
-            value["primary_phy"] = phy(c.primary_phy).into();
-            put(&mut value, "secondary_phy", c.secondary_phy.map(phy));
-            put(&mut value, "adi_data_id", c.data_id);
-            put(&mut value, "adi_set_id", c.set_id);
-            put(&mut value, "secondary_length", c.secondary_length);
-            ("bt5", value)
+            let mut slots = bluetooth(b);
+            slots.given["primary_phy"] = phy(c.primary_phy).into();
+            slots.put("secondary_phy", c.secondary_phy.map(phy), NOT_REPORTED);
+            slots.put("adi_data_id", c.data_id, NOT_REPORTED);
+            slots.put("adi_set_id", c.set_id, NOT_REPORTED);
+            slots.put("secondary_length", c.secondary_length, NOT_REPORTED);
+            slots.put("tx_power_dbm", c.tx_power_dbm, NOT_REPORTED);
+            ("bt5", slots.finish())
         }
-        Envelope::NanSyncBeacon(_) => return Err(NoPlace("nan_sync_beacon")),
-    })
+    }
 }
 
-fn bluetooth(b: &Bluetooth) -> Result<Value, NoPlace> {
+fn bluetooth(b: &Bluetooth) -> Slots {
     let c = &b.controller;
-    Ok(json!({
-        "advertising_type": c.event_type.ok_or(NoPlace("advertising_type"))?,
+    let mut slots = Slots::new(json!({
         "address_hex": hex(&c.address),
         "address_type": match c.address_type {
             Some(AddressType::Public) => "public",
@@ -416,13 +459,21 @@ fn bluetooth(b: &Bluetooth) -> Result<Value, NoPlace> {
         "ad_length": b.ad_length,
         "ad_type": b.ad_type,
         "service_uuid": u16::from_le_bytes(b.service_uuid),
-        "application_code": b.application_code.ok_or(NoPlace("application_code"))?,
-        "message_counter": b.message_counter.ok_or(NoPlace("message_counter"))?,
-    }))
+    }));
+    let (code, list) = match c.event_type {
+        Some(EventType::Extended(bits)) => (Some(bits), Some("hci_extended_event_type")),
+        Some(EventType::Legacy(code)) => (Some(code.into()), Some("hci_legacy_event_type")),
+        None => (None, None),
+    };
+    slots.put("advertising_type", code, NOT_REPORTED);
+    slots.put("advertising_type_list", list, NOT_REPORTED);
+    slots.put("application_code", b.application_code, missing(b.cut));
+    slots.put("message_counter", b.message_counter, missing(b.cut));
+    slots
 }
 
-fn beacon(b: &Beacon) -> Result<Value, NoPlace> {
-    Ok(json!({
+fn beacon(b: &Beacon) -> Value {
+    let mut slots = Slots::new(json!({
         "frame_type": b.frame_control[0] >> 2 & 0b11,
         "frame_subtype": b.frame_control[0] >> 4,
         "transmitter_address_hex": hex(&b.transmitter),
@@ -430,13 +481,14 @@ fn beacon(b: &Beacon) -> Result<Value, NoPlace> {
         "element_id": b.element_id,
         "element_length": b.element_length,
         "oui_hex": hex(&b.oui),
-        "vendor_type": b.vendor_type.ok_or(NoPlace("vendor_type"))?,
-        "message_counter": b.message_counter.ok_or(NoPlace("message_counter"))?,
-    }))
+    }));
+    slots.put("vendor_type", b.vendor_type, missing(b.cut));
+    slots.put("message_counter", b.message_counter, missing(b.cut));
+    slots.finish()
 }
 
-fn nan(n: &Nan<'_>) -> Result<Value, NoPlace> {
-    let mut value = json!({
+fn nan(n: &Nan<'_>) -> Value {
+    let mut slots = Slots::new(json!({
         "frame_type": n.frame_control[0] >> 2 & 0b11,
         "frame_subtype": n.frame_control[0] >> 4,
         "transmitter_address_hex": hex(&n.transmitter),
@@ -448,27 +500,54 @@ fn nan(n: &Nan<'_>) -> Result<Value, NoPlace> {
         "attribute_id": n.attribute_id,
         "attribute_length": n.attribute_length,
         "service_id_hex": hex(&n.service_id),
-        "instance_id": n.instance_id.ok_or(NoPlace("instance_id"))?,
-        "requestor_id": n.requestor_id.ok_or(NoPlace("requestor_id"))?,
-        "service_control": n.service_control.ok_or(NoPlace("service_control"))?,
-        "service_info_length": n.service_info_length.ok_or(NoPlace("service_info_length"))?,
-        "message_counter": n.message_counter.ok_or(NoPlace("message_counter"))?,
-    });
-    // A shorter extension is marked as nonconforming, and the raw frame holds its bytes.
-    if let Some([id, l0, l1, instance, c0, c1, rest @ ..]) = n.extension {
-        value["sdea"] = json!({
-            "attribute_id": id,
-            "length": u16::from_le_bytes([*l0, *l1]),
-            "instance_id": instance,
-            "control": u16::from_le_bytes([*c0, *c1]),
-        });
-        put(
-            &mut value["sdea"],
-            "service_update_indicator",
-            rest.first().copied(),
-        );
+    }));
+    let not_reached = missing(n.cut);
+    slots.put("instance_id", n.instance_id, not_reached);
+    slots.put("requestor_id", n.requestor_id, not_reached);
+    slots.put("service_control", n.service_control, not_reached);
+    let after_control = if n.service_control.is_none() || n.layout_known() {
+        not_reached
+    } else {
+        "unreadable"
+    };
+    slots.put("service_info_length", n.service_info_length, after_control);
+    slots.put("message_counter", n.message_counter, after_control);
+    let later = missing(n.attributes_cut);
+    match n.extension {
+        Some([id, l0, l1, instance, c0, c1, rest @ ..]) => {
+            slots.given["sdea"] = json!({
+                "attribute_id": id,
+                "length": u16::from_le_bytes([*l0, *l1]),
+                "instance_id": instance,
+                "control": u16::from_le_bytes([*c0, *c1]),
+            });
+            const INDICATOR: &str = "service_update_indicator";
+            match rest.first() {
+                Some(indicator) => slots.given["sdea"][INDICATOR] = (*indicator).into(),
+                None => slots.put(&format!("sdea.{INDICATOR}"), None::<u8>, later),
+            }
+        }
+        // Whole, but too short for its own layout. The raw frame holds its bytes.
+        Some(_) if !n.attributes_cut => slots.put("sdea", None::<u8>, "unreadable"),
+        _ => slots.put("sdea", None::<u8>, later),
     }
-    Ok(value)
+    slots.finish()
+}
+
+fn nan_sync(s: &NanSyncBeacon<'_>) -> Value {
+    let mut slots = Slots::new(json!({
+        "frame_type": s.frame_control[0] >> 2 & 0b11,
+        "frame_subtype": s.frame_control[0] >> 4,
+        "transmitter_address_hex": hex(&s.transmitter),
+        "cluster_id_hex": hex(&s.cluster_id),
+        "announces_remote_id": s.announces_remote_id,
+    }));
+    let otherwise = missing(s.cut);
+    slots.put("master_preference", s.master_preference, otherwise);
+    slots.put("random_factor", s.random_factor, otherwise);
+    let cluster = s.cluster_attribute.map(hex);
+    slots.put("cluster_attribute_hex", cluster, otherwise);
+    slots.finish()
 }
 
 /// The part of the record a framing row is about.
@@ -487,6 +566,7 @@ fn element(row: &str) -> &str {
         "T-NAN-INFOLEN" => "nan.service_info_length",
         "T-NAN-COUNTER" => "nan.message_counter",
         "T-NAN-SDEA" => "nan.sdea",
+        "T-NAN-SYNCBEACON" => "nan_sync",
         "T-NAN-CHANNEL" => "reception.channel",
         "T-BT4-ADVTYPE" => "bt4.advertising_type",
         "T-BT4-ADLEN" => "bt4.ad_length",
@@ -744,7 +824,11 @@ fn message(m: &Message<'_>, index: usize, reception: &Reception) -> Value {
 fn basic_id(b: &BasicId<'_>) -> Value {
     let mut id = bytes(b.uas_id.raw, b.uas_id.state);
     match b.uas_id.id {
-        Id::Text(t) => id["text"] = characters(t).into(),
+        Id::Text(t) => {
+            id["text"] = characters(t).into();
+            id["data_after_null"] = t.data_after_null.into();
+            id["non_ascii"] = t.non_ascii.into();
+        }
         Id::Uuid(u) => id["uuid"] = u.to_string().into(),
         Id::Session { kind, id: rest } => {
             id["session_id_type"] = kind.into();
@@ -793,21 +877,28 @@ fn altitude(n: Number<u16>) -> Value {
     ruled(number(n), n.raw == u16::MAX, "AMB-03")
 }
 
-/// The hour is that of reception, or the one before when the time would otherwise lie in the
-/// future. Only a trusted clock can tell.
+/// The message sends only the time within an hour. The hour is this receiver's reading, not the
+/// standard's text: the one that puts the time closest to reception, before or after. At exactly 30
+/// minutes from both it is the earlier one, since a sender reports a time already past. Only a
+/// trusted clock can tell.
 fn hour_timestamp(l: &Location, reception: &Reception) -> Value {
     let t = l.timestamp;
     let Some(tenths) = t.tenths_since_hour else {
         return field(t.raw, t.state);
     };
     let now = reception.received_at_us;
-    let sent = now - now % HOUR_US + u64::from(tenths) * 100_000;
-    let sent = if sent > now {
-        sent.checked_sub(HOUR_US)
+    let ahead = i64::from(tenths) * 100_000 - (now % HOUR_US as u64) as i64;
+    let nearest = if ahead >= HOUR_US / 2 {
+        ahead - HOUR_US
+    } else if ahead < -HOUR_US / 2 {
+        ahead + HOUR_US
     } else {
-        Some(sent)
+        ahead
     };
-    let value = match sent.filter(|_| reception.clock_trust == ClockTrust::Trusted) {
+    let value = match now
+        .checked_add_signed(nearest)
+        .filter(|_| reception.clock_trust == ClockTrust::Trusted)
+    {
         Some(sent) => {
             let mut value = field(t.raw, FieldState::Value);
             value["value_utc"] = utc(sent).into();

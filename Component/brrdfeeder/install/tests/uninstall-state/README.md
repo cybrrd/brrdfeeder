@@ -132,6 +132,11 @@ Bluetooth report carries one more member. The new expressions are slices,
 lengths and fixed reason names. None opens, names or writes a file, and the
 projected path set is identical before and after the refresh.
 
+The clock check that followed asks the kernel, read-only, whether a time service
+keeps the clock synchronised (`adjtimex` with no change requested). Its new
+expressions are fixed trust and source names. It touches no file, and the
+projected path set is again identical.
+
 ## Helper 5 qualification tools (0.9.1 candidate)
 
 The helper target/diagnostic changes alter string expressions but introduce no

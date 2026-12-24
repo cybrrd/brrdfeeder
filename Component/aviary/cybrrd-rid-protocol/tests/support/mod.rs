@@ -4,7 +4,7 @@
 
 #![allow(dead_code)] // Each user of this file needs a different part of it.
 
-use cybrrd_rid_protocol::observation::{AddressType, Controller, Phy};
+use cybrrd_rid_protocol::observation::{AddressType, Controller, EventType, Phy};
 use cybrrd_rid_protocol::record::{Channel, ChannelSource, ClockTrust, Reception, Recorder};
 use serde_json::Value;
 
@@ -54,7 +54,7 @@ pub fn reception(n: u64) -> Reception {
 }
 
 pub const CHANNEL_6: Channel = Channel {
-    number: 6,
+    number: Some(6),
     frequency_mhz: 2437,
     source: ChannelSource::Radiotap,
 };
@@ -74,10 +74,11 @@ pub fn controller(frame: &Value) -> Controller {
             Phy::Le1M
         },
         secondary_phy: None,
-        event_type: Some(if extended { 0 } else { 0x10 }),
+        event_type: Some(EventType::Extended(if extended { 0 } else { 0x10 })),
         data_id: None,
         set_id: None,
         secondary_length: None,
+        tx_power_dbm: None,
     }
 }
 

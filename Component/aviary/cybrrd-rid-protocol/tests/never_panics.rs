@@ -9,7 +9,9 @@ use cybrrd_rid_core::message::decode_message;
 use cybrrd_rid_core::pack::decode_pack;
 use cybrrd_rid_core::{decode_message_pack, decode_message_pack_strict, decode_single_message};
 use cybrrd_rid_protocol::ble::{BleDecoder, BleMeta, BlePhy};
-use cybrrd_rid_protocol::observation::{observe_wifi, BluetoothDecoder, Controller, Phy};
+use cybrrd_rid_protocol::observation::{
+    observe_bluetooth, observe_wifi, BluetoothDecoder, Controller, EventType, Phy,
+};
 use cybrrd_rid_protocol::record::{ClockTrust, Reception, Recorder};
 use cybrrd_rid_protocol::router::ingest_frame;
 use proptest::prelude::*;
@@ -79,11 +81,18 @@ fn damaged(seeds: Vec<Vec<u8>>) -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![4 => from_seed, 1 => proptest::collection::vec(any::<u8>(), 0..600)]
 }
 
-/// Every candidate frame ends in at least one record or counted reason.
-fn accounted(recorder: &mut Recorder, records: &[Value], raw: &[u8]) -> bool {
-    let dropped = recorder.take_drops(0, 1);
+/// Every candidate frame ends in one record for each payload it holds, or in a counted reason. A frame
+/// that shows it is Remote ID always gives a record: the only reasons left are that it showed nothing.
+fn accounted(recorder: &mut Recorder, records: &[Value], raw: &[u8], payloads: usize) -> bool {
+    let reason = recorder
+        .take_drops(0, 1)
+        .map(|d| d["counts"][0]["reason"].clone());
     let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-    (!records.is_empty() || dropped.is_some())
+    records.len() == payloads
+        && match reason {
+            Some(reason) => payloads == 0 && (reason == "no_signature" || reason == "truncated"),
+            None => payloads > 0,
+        }
         && records
             .iter()
             .all(|r| r["reception"]["raw_frame_hex"] == hex.as_str())
@@ -146,7 +155,8 @@ proptest! {
         }
         let mut recorder = Recorder::new("n", "v", || [0; 16]);
         let records = recorder.wifi(&b, &reception);
-        prop_assert!(accounted(&mut recorder, &records, &b) || !matches!(b.first(), Some(0x80 | 0x50 | 0xD0)));
+        let payloads = observe_wifi(&b, None).map_or(0, |o| o.len());
+        prop_assert!(accounted(&mut recorder, &records, &b, payloads) || !matches!(b.first(), Some(0x80 | 0x50 | 0xD0)));
     }
 
     #[test]
@@ -173,10 +183,17 @@ proptest! {
                 data_id: None,
                 set_id: Some(last),
                 secondary_length: Some(rssi as u16),
+                tx_power_dbm: None,
             };
-            let reported = Controller { event_type: Some(rssi as u16), ..controller };
+            let event_type = match rssi % 3 {
+                0 => Some(EventType::Extended(rssi as u16)),
+                1 => Some(EventType::Legacy(rssi as u8)),
+                _ => None,
+            };
+            let reported = Controller { event_type, ..controller };
             let records = recorder.bluetooth(&ad, reported, &reception);
-            prop_assert!(accounted(&mut recorder, &records, &ad));
+            let payloads = observe_bluetooth(&ad, controller).map_or(0, |o| o.len());
+            prop_assert!(accounted(&mut recorder, &records, &ad, payloads));
             let kept = complete.observe(&ad, controller, start + Duration::from_secs(30 * u64::from(last)));
             if let Some(record) = decoder.ingest(&ad, address, rssi, BleMeta { phy, extended }) {
                 prop_assert!(serde_json::to_string(&record).is_ok());

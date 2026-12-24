@@ -137,7 +137,7 @@ pub enum BeaconFrame {
     ProbeResponse,
 }
 
-/// Wi-Fi Beacon framing. An absent value was cut off, or was not supplied by the receiver.
+/// Wi-Fi Beacon framing. An absent value was not reached, or was not supplied by the receiver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Beacon {
     pub frame: BeaconFrame,
@@ -151,6 +151,8 @@ pub struct Beacon {
     pub vendor_type: Option<u8>,
     pub message_counter: Option<u8>,
     pub frequency_mhz: Option<u32>,
+    /// The frame ends inside this element.
+    pub cut: bool,
 }
 
 /// Neighbour Awareness Networking service discovery framing.
@@ -175,6 +177,21 @@ pub struct Nan<'a> {
     /// The first service descriptor extension attribute, header included.
     pub extension: Option<&'a [u8]>,
     pub frequency_mhz: Option<u32>,
+    /// The frame ends inside this attribute.
+    pub cut: bool,
+    /// The frame ends inside an attribute, this one or a later one.
+    pub attributes_cut: bool,
+}
+
+impl Nan<'_> {
+    /// Is the layout after the service control byte known? Only when no optional field comes first.
+    pub fn layout_known(&self) -> bool {
+        self.service_control.is_some_and(plain_publish)
+    }
+}
+
+const fn plain_publish(service_control: u8) -> bool {
+    service_control & (EXTRA_CONTROL_FIELDS | PUBLISH_WITH_INFO) == PUBLISH_WITH_INFO
 }
 
 /// A NAN synchronisation beacon of the Remote ID cluster. It carries no Remote ID message.
@@ -189,6 +206,8 @@ pub struct NanSyncBeacon<'a> {
     pub cluster_attribute: Option<&'a [u8]>,
     pub announces_remote_id: bool,
     pub frequency_mhz: Option<u32>,
+    /// The frame ends inside the element that holds these.
+    pub cut: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +223,16 @@ pub enum AddressType {
     Random,
 }
 
+/// The advertising type a controller reports. The two reports use different lists of codes, and one
+/// is never converted to the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventType {
+    /// The event type bits of an extended advertising report.
+    Extended(u16),
+    /// The event type code of a legacy advertising report.
+    Legacy(u8),
+}
+
 /// What the Bluetooth controller reports beside the advertising data. An absent value means the
 /// controller did not report it; it is never filled in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,15 +243,16 @@ pub struct Controller {
     pub extended: bool,
     pub primary_phy: Phy,
     pub secondary_phy: Option<Phy>,
-    /// The event type bits of an extended advertising report.
-    pub event_type: Option<u16>,
+    pub event_type: Option<EventType>,
     pub data_id: Option<u16>,
     pub set_id: Option<u8>,
     /// Length of the secondary packet.
     pub secondary_length: Option<u16>,
+    /// Transmit power, where the sender included it.
+    pub tx_power_dbm: Option<i8>,
 }
 
-/// Bluetooth framing, 4 or 5. An absent value was cut off.
+/// Bluetooth framing, 4 or 5. An absent value was not reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bluetooth {
     pub controller: Controller,
@@ -231,6 +261,8 @@ pub struct Bluetooth {
     pub service_uuid: [u8; 2],
     pub application_code: Option<u8>,
     pub message_counter: Option<u8>,
+    /// The advertising data ends inside this structure.
+    pub cut: bool,
 }
 
 /// A conclusion of the receiver.
@@ -379,6 +411,7 @@ fn observe_beacon(
                 vendor_type,
                 message_counter,
                 frequency_mhz,
+                cut: whole.is_none(),
             }),
             content,
             nonconformities: f.0,
@@ -429,10 +462,10 @@ fn observe_sync<'a>(
         cluster_attribute: None,
         announces_remote_id: false,
         frequency_mhz,
+        cut: !element_whole,
     };
-    let mut whole = element_whole;
     while let Some((id, _, body, complete)) = attribute(&mut attributes) {
-        whole &= complete;
+        sync.cut |= !complete;
         match id {
             0 => {
                 sync.master_preference = body.first().copied();
@@ -443,13 +476,14 @@ fn observe_sync<'a>(
             _ => {}
         }
     }
+    sync.cut |= !attributes.is_empty();
     if !sync.announces_remote_id && sync.cluster_id != NAN_CLUSTER {
         return None; // Another NAN service's cluster.
     }
     let mut f = Findings::default();
     f.require(header.plain, "T-NAN-SYNCBEACON", NOT_PLAIN);
     f.require(
-        whole && attributes.is_empty(),
+        !sync.cut,
         "T-NAN-SYNCBEACON",
         "the attributes are cut short",
     );
@@ -520,9 +554,7 @@ fn observe_nan(
         }
         let at = |i: usize| after_id.get(i).copied();
         let service_control = at(2);
-        // The layout after the control byte is known only when no optional field comes first.
-        let readable =
-            service_control.is_some_and(|c| c & (EXTRA_CONTROL_FIELDS | 0x10) == PUBLISH_WITH_INFO);
+        let readable = service_control.is_some_and(plain_publish);
         let service_info_length = at(3).filter(|_| readable);
         let message_counter = at(4).filter(|_| readable);
         let content = if readable {
@@ -613,6 +645,8 @@ fn observe_nan(
                 message_counter,
                 extension,
                 frequency_mhz,
+                cut: !whole,
+                attributes_cut: cut,
             }),
             content,
             nonconformities: f.0,
@@ -665,6 +699,7 @@ pub fn observe_bluetooth(
             service_uuid: ODID_UUID,
             application_code,
             message_counter,
+            cut: whole.is_none(),
         };
         let (envelope, nonconformities) = if controller.extended {
             (
@@ -688,16 +723,19 @@ pub fn observe_bluetooth(
     finish(found, cut)
 }
 
-/// Connectable, scannable, directed, scan response and legacy bits of the event type.
+/// Connectable, scannable, directed, scan response and legacy bits of an extended report's type.
 const EVENT_KIND: u16 = 0x1F;
 const LEGACY_NONCONNECTABLE: u16 = 0x10;
+/// The same kind of advertising in a legacy report.
+const NONCONNECTABLE_CODE: u8 = 3;
 
 fn bluetooth4_findings(b: &Bluetooth, content: &Content, whole: bool) -> Vec<Nonconformity> {
     let mut f = Findings::default();
     f.require(
-        b.controller
-            .event_type
-            .is_none_or(|e| e & EVENT_KIND == LEGACY_NONCONNECTABLE),
+        b.controller.event_type.is_none_or(|e| match e {
+            EventType::Extended(bits) => bits & EVENT_KIND == LEGACY_NONCONNECTABLE,
+            EventType::Legacy(code) => code == NONCONNECTABLE_CODE,
+        }),
         "T-BT4-ADVTYPE",
         "not legacy non-connectable advertising",
     );
@@ -733,7 +771,9 @@ fn bluetooth4_findings(b: &Bluetooth, content: &Content, whole: bool) -> Vec<Non
 fn bluetooth5_findings(b: &Bluetooth, content: &Content, whole: bool) -> Vec<Nonconformity> {
     let mut f = Findings::default();
     f.require(
-        b.controller.event_type.is_none_or(|e| e & EVENT_KIND == 0),
+        b.controller
+            .event_type
+            .is_none_or(|e| matches!(e, EventType::Extended(bits) if bits & EVENT_KIND == 0)),
         "T-BT5-ADVTYPE",
         "not extended non-connectable, non-scannable advertising",
     );

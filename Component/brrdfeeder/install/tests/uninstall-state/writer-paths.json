@@ -839,12 +839,14 @@
   "Component/aviary/engine/src/g2_input.rs": {
     "binding str = \"bad_radiotap_header\"": 1,
     "call ) . ok_or (\"truncated\")": 1,
+    "call => (ClockTrust :: Trusted, \"gps\")": 1,
+    "call => (ClockTrust :: Trusted, \"network\")": 1,
+    "call => (ClockTrust :: Unknown, \"system\")": 1,
+    "call => (ClockTrust :: Untrusted, \"system\")": 1,
     "call Err (\"bad_fcs\")": 1,
     "call frame . get (.. n)": 1,
     "call frame . len ()": 1,
-    "call trust . is_trusted ()": 1,
-    "call { (ClockTrust :: Trusted, \"gps\")": 1,
-    "call { (ClockTrust :: Untrusted, \"system\")": 1,
+    "call gps . is_trusted ()": 1,
     "range ( .. n": 1,
     "range , .. ]": 1
   },

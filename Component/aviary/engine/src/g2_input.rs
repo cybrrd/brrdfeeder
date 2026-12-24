@@ -339,8 +339,12 @@ mod tests {
                 "{case}"
             );
         }
-        // Whatever this machine's clock is, its kernel answers.
-        assert!(kernel_synchronised().is_some());
+        // Whatever this machine's clock is, the answer is its kernel's, asked here another way.
+        // SAFETY: as in `kernel_synchronised`; nothing is changed.
+        let mut state: libc::timex = unsafe { std::mem::zeroed() };
+        let result = unsafe { libc::clock_adjtime(libc::CLOCK_REALTIME, &mut state) };
+        assert_ne!(result, -1);
+        assert_eq!(kernel_synchronised(), Some(state.maxerror < 16_000_000));
     }
 
     #[test]

@@ -7,18 +7,22 @@
 //! value that a cut or unusual frame does not have, or that the radio did not report, is listed as
 //! absent with the reason. None is ever filled in.
 //!
+//! Authentication pages stay as received. What they come to when joined is added as an inference, and no
+//! record waits for a page. No signature is checked.
+//!
 //! A frame without Remote ID gives no record. It is counted with a reason, and
 //! [`Recorder::take_drops`] reports the counts.
 //!
 //! Building a record sends nothing. The engine still sends the older one, [`crate::models`].
 
+use crate::authentication::{Joined, Pages};
 use crate::observation::{
     observe_wifi, AddressType, Beacon, Bluetooth, BluetoothDecoder, Content, Controller, Envelope,
     EventType, Inference, Nan, NanSyncBeacon, NotRemoteId, Observation, Phy,
 };
 use cybrrd_rid_core::message::{
-    BasicId, Body, Code, FieldState, Id, Location, Message, Number, System, Text, Timestamp,
-    MESSAGE_LEN,
+    authentication_type, BasicId, Body, Code, FieldState, Id, Location, Message, Number, System,
+    Text, Timestamp, MESSAGE_LEN,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -27,7 +31,7 @@ use std::time::{Duration, Instant};
 
 pub const PROTOCOL: &str = "RemoteID_F3411_22a";
 /// The version of the record format these records conform to.
-pub const PROTOCOL_VERSION: &str = "0.2.0";
+pub const PROTOCOL_VERSION: &str = "0.3.0";
 
 const HOUR_US: i64 = 3_600_000_000;
 /// 128 addresses with 16 ID types each: as many as [`BluetoothDecoder`] can hold.
@@ -123,6 +127,7 @@ pub struct Recorder {
     bluetooth: BluetoothDecoder,
     /// Which observation held each Basic ID a Bluetooth address sent, oldest first.
     earlier: VecDeque<Earlier>,
+    pages: Pages,
     drops: BTreeMap<(Transport, String), u64>,
 }
 
@@ -140,6 +145,7 @@ impl Recorder {
             start: Instant::now(),
             bluetooth: BluetoothDecoder::default(),
             earlier: VecDeque::new(),
+            pages: Pages::default(),
             drops: BTreeMap::new(),
         }
     }
@@ -180,7 +186,8 @@ impl Recorder {
             .or_default() += 1;
     }
 
-    /// The frames counted since the last call, as a drop report. `None` when there were none.
+    /// The frames, and the authentication page sets given up, that were counted since the last call.
+    /// `None` when there were none.
     pub fn take_drops(&mut self, from_us: u64, to_us: u64) -> Option<Value> {
         let counts: Vec<Value> = std::mem::take(&mut self.drops)
             .into_iter()
@@ -188,13 +195,25 @@ impl Recorder {
                 json!({"transport": transport.name(), "reason": reason, "count": count})
             })
             .collect();
-        (!counts.is_empty()).then(|| {
-            json!({
+        let given_up: Vec<Value> = self
+            .pages
+            .take_given_up()
+            .into_iter()
+            .map(|((transport, reason), count)| {
+                json!({"transport": transport.name(), "reason": reason, "count": count})
+            })
+            .collect();
+        (!counts.is_empty() || !given_up.is_empty()).then(|| {
+            let mut report = json!({
                 "node": self.node,
                 "interval_start_utc": utc(from_us),
                 "interval_end_utc": utc(to_us),
                 "counts": counts,
-            })
+            });
+            if !given_up.is_empty() {
+                report["authentication_given_up"] = given_up.into();
+            }
+            report
         })
     }
 
@@ -204,6 +223,7 @@ impl Recorder {
         reception: &Reception,
         observed: Result<Vec<Observation<'_>>, NotRemoteId>,
     ) -> Vec<Value> {
+        self.pages.expire(reception.monotonic_ns);
         let observations = match observed {
             Ok(observations) => observations,
             Err(NotRemoteId::NoSignature) => {
@@ -273,15 +293,44 @@ impl Recorder {
             // The raw frame holds the bytes, and the nonconformities say why they were not read.
             Content::Unreadable(_) | Content::None => {}
         }
-        if !o.inferences.is_empty() {
-            record["inferences"] = o.inferences.iter().map(|i| self.inference(i)).collect();
-        }
-        if !o.nonconformities.is_empty() {
-            record["nonconformities"] = o
-                .nonconformities
+        let mut inferences: Vec<Value> = o.inferences.iter().map(|i| self.inference(i)).collect();
+        if let Some((sender, counter)) = sender(&o.envelope) {
+            let pages: Vec<_> = messages
                 .iter()
-                .map(|n| json!({"register_id": n.row, "element": element(n.row), "detail": n.detail}))
+                .filter(|m| {
+                    matches!(
+                        m.body,
+                        Body::AuthenticationPage0(_) | Body::AuthenticationPage(_)
+                    )
+                })
+                .map(|m| m.raw)
                 .collect();
+            let now = reception.monotonic_ns;
+            let joined = self
+                .pages
+                .join(transport, sender, counter, &pages, &observation_id, now);
+            inferences.extend(joined.into_iter().map(reassembled));
+        }
+        if !inferences.is_empty() {
+            record["inferences"] = inferences.into();
+        }
+        let framing = o
+            .nonconformities
+            .iter()
+            .map(|n| json!({"register_id": n.row, "element": element(n.row), "detail": n.detail}));
+        let packed = matches!(o.content, Content::Pack(_));
+        let unexpected = messages.iter().enumerate().filter_map(|(index, m)| {
+            let (row, detail) = unexpected_data(m)?;
+            let element = if packed {
+                format!("pack.messages[{index}]")
+            } else {
+                "message".to_owned()
+            };
+            Some(json!({"register_id": row, "element": element, "detail": detail}))
+        });
+        let nonconformities: Vec<Value> = framing.chain(unexpected).collect();
+        if !nonconformities.is_empty() {
+            record["nonconformities"] = nonconformities.into();
         }
         for (address, message) in sent {
             if self.earlier.len() >= REMEMBERED {
@@ -318,6 +367,67 @@ impl Recorder {
             value["related_observation_ids"] = json!([e.observation_id]);
         }
         value
+    }
+}
+
+/// The address and message counter a frame's pages came under. Without a counter there is no payload.
+fn sender(envelope: &Envelope<'_>) -> Option<([u8; 6], u8)> {
+    let (address, counter) = match envelope {
+        Envelope::Beacon(b) => (b.transmitter, b.message_counter),
+        Envelope::Nan(n) => (n.transmitter, n.message_counter),
+        Envelope::Bluetooth4(b) | Envelope::Bluetooth5(b) => {
+            (b.controller.address, b.message_counter)
+        }
+        Envelope::NanSyncBeacon(_) => return None,
+    };
+    Some((address, counter?))
+}
+
+/// Joined authentication pages, as an inference.
+fn reassembled(j: Joined) -> Value {
+    let state = authentication_type(j.auth_type);
+    let mut joined = json!({
+        "auth_type": listed(Code { raw: j.auth_type, state }, AUTH_TYPES),
+        "message_counter": j.counter,
+        "state": j.state,
+        "pages_held": j.held,
+        "missing_pages": j.missing,
+        "identical_duplicate_pages": j.identical,
+        "conflicting_duplicate_pages": j.conflicting,
+        "pages_beyond_last": j.beyond_last,
+    });
+    put(&mut joined, "last_page_index", j.announced.map(|a| a.0));
+    put(&mut joined, "length", j.announced.map(|a| a.1));
+    put(&mut joined, "data_hex", j.data.map(|d| hex(&d)));
+    put(&mut joined, "additional_data_length", j.additional_length);
+    let additional = j.additional.map(|d| hex(&d));
+    put(&mut joined, "additional_data_hex", additional);
+    let mut value = json!({
+        "kind": "reassembled_authentication",
+        "basis": "pages of one sender address, transport, message counter value and authentication type, \
+                  joined by page number; no signature was checked",
+        "authentication": joined,
+    });
+    if !j.earlier.is_empty() {
+        value["related_observation_ids"] = j.earlier.into();
+    }
+    value
+}
+
+/// Authentication types 0 and 4 carry no data. Is there any?
+fn unexpected_data(m: &Message<'_>) -> Option<(&'static str, &'static str)> {
+    let (auth_type, length, data) = match m.body {
+        Body::AuthenticationPage0(a) => (a.auth_type.raw, a.length.raw, a.data),
+        Body::AuthenticationPage(a) => (a.auth_type.raw, 0, a.data),
+        _ => return None,
+    };
+    if length == 0 && data.iter().all(|b| *b == 0) {
+        return None;
+    }
+    match auth_type {
+        0 => Some(("BMG0120", "authentication type 0 with data")),
+        4 => Some(("BMG0180", "authentication type 4 with data")),
+        _ => None,
     }
 }
 
@@ -721,6 +831,15 @@ fn listed(c: Code, labels: &[&'static str]) -> Value {
     value
 }
 
+/// The method type of a specific authentication. The standard names only the experimental range.
+fn method(c: Code) -> Value {
+    let mut value = field(c.raw, c.state);
+    if c.state == FieldState::Private {
+        value["label"] = "experimental".into();
+    }
+    value
+}
+
 fn bytes(raw: &[u8], state: FieldState) -> Value {
     json!({"raw_hex": hex(raw), "state": state.name()})
 }
@@ -766,10 +885,8 @@ fn message(m: &Message<'_>, index: usize, reception: &Reception) -> Value {
             "location_vector",
             location(l, reception),
         ),
-        Body::AuthenticationPage0(a) => (
-            "AuthenticationPage0Message",
-            "authentication_page0",
-            json!({
+        Body::AuthenticationPage0(a) => {
+            let mut fields = json!({
                 "auth_type": listed(a.auth_type, AUTH_TYPES),
                 "page_number": integer(a.page),
                 "last_page_reserved": reserved(a.reserved),
@@ -777,8 +894,10 @@ fn message(m: &Message<'_>, index: usize, reception: &Reception) -> Value {
                 "length": integer(a.length),
                 "timestamp": ruled(instant(a.timestamp), true, "AMB-05"),
                 "data": bytes(a.data, FieldState::Value),
-            }),
-        ),
+            });
+            put(&mut fields, "specific_method_type", a.method.map(method));
+            ("AuthenticationPage0Message", "authentication_page0", fields)
+        }
         Body::AuthenticationPage(a) => (
             "AuthenticationPageMessage",
             "authentication_page",

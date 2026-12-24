@@ -236,6 +236,8 @@ pub struct AuthenticationPage0<'a> {
     pub length: Code,
     pub timestamp: Timestamp,
     pub data: &'a [u8],
+    /// The first byte of the data, for authentication type 5 only.
+    pub method: Option<Code>,
 }
 
 /// Message type 2, pages 1 to 15.
@@ -501,14 +503,27 @@ fn accuracy_code(raw: u8, last: u8) -> Code {
 
 fn auth_type(m: &[u8; MESSAGE_LEN]) -> Code {
     let raw = high(m[1]);
-    code(
-        raw,
-        match raw {
-            0..=5 => FieldState::Value,
-            6..=9 => FieldState::Reserved,
-            _ => FieldState::Private,
-        },
-    )
+    code(raw, authentication_type(raw))
+}
+
+/// The state of an authentication type code.
+pub const fn authentication_type(raw: u8) -> FieldState {
+    match raw {
+        0..=5 => FieldState::Value,
+        6..=9 => FieldState::Reserved,
+        _ => FieldState::Private,
+    }
+}
+
+/// The method type of a specific authentication. Without data there is none, whatever the byte.
+fn method(length: u8, raw: u8) -> Code {
+    let state = match raw {
+        _ if length == 0 => FieldState::Nonconforming,
+        0 => FieldState::Reserved,
+        1..=224 => FieldState::Value,
+        _ => FieldState::Private,
+    };
+    code(raw, state)
 }
 
 fn authentication_page0(m: &[u8; MESSAGE_LEN]) -> AuthenticationPage0<'_> {
@@ -520,6 +535,7 @@ fn authentication_page0(m: &[u8; MESSAGE_LEN]) -> AuthenticationPage0<'_> {
         length: code(m[3], FieldState::Value),
         timestamp: timestamp(m, 4),
         data: &m[8..],
+        method: (high(m[1]) == 5).then(|| method(m[3], m[8])),
     }
 }
 

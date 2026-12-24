@@ -58,6 +58,40 @@ fn main() {
     }
     if folder.is_none() {
         unusual(&transports);
+        authentication();
+    }
+}
+
+/// The authentication vectors, whose frames state when they arrive, with the page sets given up.
+fn authentication() {
+    for v in support::vectors(include_str!(
+        "../tests/conformance/vectors/authentication.jsonl"
+    )) {
+        let mut recorder = support::recorder();
+        let print = |class: &str, record: Value| {
+            println!(
+                "{}",
+                json!({"vector": v["id"], "class": class, "record": record})
+            );
+        };
+        for frame in v["frames"].as_array().expect("frames") {
+            let data = support::bytes(frame["hex"].as_str().expect("hex"));
+            let reception = Reception {
+                monotonic_ns: frame["at_ms"].as_u64().expect("at_ms") * 1_000_000,
+                ..support::reception(0)
+            };
+            let records = if frame.get("phy").is_some() {
+                recorder.bluetooth(&data, support::controller(frame), &reception)
+            } else {
+                recorder.wifi(&data, &reception)
+            };
+            for record in records {
+                print("RidObservation", record);
+            }
+        }
+        if let Some(report) = recorder.take_drops(0, 1) {
+            print("DropReport", report);
+        }
     }
 }
 

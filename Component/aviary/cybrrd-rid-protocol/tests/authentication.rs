@@ -253,6 +253,8 @@ fn a_frame_without_pages_has_nothing_joined() {
     assert!(with_pages >= 5);
 }
 
+/// Sender, extended, counter, when, and the pages of one record.
+type Seen = (u32, bool, u8, u64, BTreeSet<[u8; 25]>);
 type Step = (u32, bool, u8, Vec<(u8, u8)>, u64);
 
 fn steps() -> impl Strategy<Value = Vec<Step>> {
@@ -268,7 +270,7 @@ proptest! {
     #[test]
     fn nothing_foreign_or_old_is_ever_joined(steps in steps()) {
         let mut recorder = recorder();
-        let mut seen: BTreeMap<String, (u32, bool, u8, u64, BTreeSet<[u8; 25]>)> = BTreeMap::new();
+        let mut seen: BTreeMap<String, Seen> = BTreeMap::new();
         let mut ms = 0;
         for (sender, extended, counter, pages, step) in steps {
             ms += step;

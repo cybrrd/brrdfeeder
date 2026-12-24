@@ -86,7 +86,7 @@ fn damaged(seeds: Vec<Vec<u8>>) -> impl Strategy<Value = Vec<u8>> {
 fn accounted(recorder: &mut Recorder, records: &[Value], raw: &[u8], payloads: usize) -> bool {
     let reason = recorder
         .take_drops(0, 1)
-        .map(|d| d["counts"][0]["reason"].clone());
+        .and_then(|d| Some(d["counts"].get(0)?["reason"].clone()));
     let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
     records.len() == payloads
         && match reason {

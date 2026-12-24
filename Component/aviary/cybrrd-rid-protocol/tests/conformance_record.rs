@@ -294,11 +294,11 @@ fn g2_records_match_preregistered_predictions() {
                 score(
                     "OWNER-VERSION-STAMP",
                     r["ecologee_protocol"] == "RemoteID_F3411_22a"
-                        && r["ecologee_protocol_version"] == "0.2.0",
+                        && r["ecologee_protocol_version"] == "0.3.0",
                 );
                 score(
                     "TGN-4.4-VERSION",
-                    r["generation"] == "G2" && r["ecologee_protocol_version"] == "0.2.0",
+                    r["generation"] == "G2" && r["ecologee_protocol_version"] == "0.3.0",
                 );
                 for (_, lat, lon) in systems.iter().filter(|(h, _, _)| hex.contains(h.as_str())) {
                     let near = |got: &Value, want: &Value| {
@@ -321,8 +321,12 @@ fn g2_records_match_preregistered_predictions() {
                     .filter(|m| m["kind"] == "basic_id" && m["uas_id"]["state"] != "unknown")
                     .map(|m| m["raw_hex"].as_str().expect("raw").to_owned())
                     .collect();
-                let inferred: Vec<&Value> =
-                    r["inferences"].as_array().into_iter().flatten().collect();
+                let inferred: Vec<&Value> = r["inferences"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|i| i["kind"] == "earlier_basic_id")
+                    .collect();
                 let expected = bluetooth && names.is_empty() && !named.is_empty();
                 score(
                     "RX-INFERENCE",

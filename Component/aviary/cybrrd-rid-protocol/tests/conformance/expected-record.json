@@ -42,7 +42,7 @@
       {"vector": "nan-ordinary", "from_end": 2, "absent": [{"slot": "sdea", "reason": "cut_short"}]},
       {"vector": "nan-ordinary", "from_end": 1, "absent": [{"slot": "sdea.service_update_indicator", "reason": "cut_short"}]},
       {"vector": "nan-ordinary", "from_end": 0, "absent": []},
-      {"vector": "nan-control-0x11", "from_end": 0, "absent": [{"slot": "service_info_length", "reason": "unreadable"}, {"slot": "message_counter", "reason": "unreadable"}]},
+      {"vector": "nan-control-0x11", "from_end": 0, "absent": []},
       {"vector": "bt4-location-first", "length": 4, "absent": [{"slot": "application_code", "reason": "cut_short"}, {"slot": "message_counter", "reason": "cut_short"}, {"slot": "tx_power_dbm", "reason": "not_reported"}]},
       {"vector": "bt4-location-first", "length": 5, "absent": [{"slot": "message_counter", "reason": "cut_short"}, {"slot": "tx_power_dbm", "reason": "not_reported"}]},
       {"vector": "bt4-location-first", "from_end": 0, "absent": [{"slot": "tx_power_dbm", "reason": "not_reported"}]},

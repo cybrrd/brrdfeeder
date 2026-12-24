@@ -110,10 +110,10 @@ fn basic_id_codes_and_forms() {
     // Text sent with ID type "none" is kept as text, not promoted to a serial.
     let m = message(0, &[(2, b" x ")]);
     let id = body!(&m, BasicId).uas_id;
-    match id.id {
-        Id::Text(t) => assert_eq!((t.value, t.state), (Some(&b" x "[..]), FieldState::Value)),
-        other => panic!("{other:?}"),
-    }
+    let Id::Text(t) = id.id else {
+        panic!("the ID is not kept as text");
+    };
+    assert_eq!((t.value, t.state), (Some(&b" x "[..]), FieldState::Value));
     // A UUID is 16 bytes; the four after it are padding.
     for (at, state) in [
         (17, FieldState::Value),

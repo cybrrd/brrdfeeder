@@ -329,6 +329,24 @@ fn authentication_codes() {
 }
 
 #[test]
+fn authentication_method_types() {
+    let method = |auth_type: u8, length: u8, code: u8| {
+        let m = message(2, &[(1, &[auth_type << 4]), (3, &[length]), (8, &[code])]);
+        body!(&m, AuthenticationPage0)
+            .method
+            .map(|c| (c.raw, c.state))
+    };
+    runs(
+        &[(Reserved, 0), (FieldState::Value, 224), (Private, 255)],
+        |c| method(5, 1, c).expect("type 5 names its method"),
+    );
+    assert_eq!(method(5, 0, 7), Some((7, FieldState::Nonconforming)));
+    for auth_type in (0..16).filter(|t| *t != 5) {
+        assert_eq!(method(auth_type, 1, 7), None);
+    }
+}
+
+#[test]
 fn description_and_operator_id_types() {
     runs(
         &[(FieldState::Value, 2), (Reserved, 200), (Private, 255)],

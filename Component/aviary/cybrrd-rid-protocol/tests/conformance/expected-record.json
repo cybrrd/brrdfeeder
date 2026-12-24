@@ -1,0 +1,88 @@
+{
+  "registered_at": "2026-12-24",
+  "note": "Expected values for record format 0.2.0, committed before the code that satisfies them. Read by tests/record.rs and engine/src/g2_input.rs. The Location hour and the clock rules are cyBRRD's own, not text of the standard.",
+  "location_hour": {
+    "note": "With a trusted clock, the hour that puts the time closest to reception; at exactly 30 minutes from both, the earlier one. Any other clock leaves every case unresolved. tenths: tenths of a second since the hour, as sent.",
+    "cases": [
+      {"received": "2026-12-21T12:00:00.250000Z", "tenths": 0, "value_utc": "2026-12-21T12:00:00.000000Z", "why": "before reception"},
+      {"received": "2026-12-21T12:00:00.250000Z", "tenths": 2, "value_utc": "2026-12-21T12:00:00.200000Z", "why": "just before"},
+      {"received": "2026-12-21T12:00:00.250000Z", "tenths": 3, "value_utc": "2026-12-21T12:00:00.300000Z", "why": "just after: a receiver slightly slow, not a position one hour old"},
+      {"received": "2026-12-21T12:00:00.250000Z", "tenths": 35999, "value_utc": "2026-12-21T11:59:59.900000Z", "why": "across the hour, back"},
+      {"received": "2026-12-21T12:00:00.250000Z", "tenths": 36000, "value_utc": "2026-12-21T12:00:00.000000Z", "why": "the end of an hour is the start of the next"},
+      {"received": "2026-12-21T12:00:00.000000Z", "tenths": 36000, "value_utc": "2026-12-21T12:00:00.000000Z", "why": "the same, exactly now"},
+      {"received": "2026-12-21T12:59:59.950000Z", "tenths": 1, "value_utc": "2026-12-21T13:00:00.100000Z", "why": "across the hour, forward"},
+      {"received": "2026-12-21T23:59:59.950000Z", "tenths": 1, "value_utc": "2026-12-22T00:00:00.100000Z", "why": "across the day, forward"},
+      {"received": "2026-12-22T00:00:00.050000Z", "tenths": 35999, "value_utc": "2026-12-21T23:59:59.900000Z", "why": "across the day, back"},
+      {"received": "2026-12-31T23:59:59.950000Z", "tenths": 0, "value_utc": "2027-01-01T00:00:00.000000Z", "why": "across the year, forward"},
+      {"received": "2026-12-21T12:10:00.000000Z", "tenths": 23999, "value_utc": "2026-12-21T12:39:59.900000Z", "why": "29 min 59.9 s ahead"},
+      {"received": "2026-12-21T12:10:00.000000Z", "tenths": 24000, "value_utc": "2026-12-21T11:40:00.000000Z", "why": "exactly 30 min from both hours: the earlier"},
+      {"received": "2026-12-21T12:10:00.000000Z", "tenths": 24001, "value_utc": "2026-12-21T11:40:00.100000Z", "why": "29 min 59.9 s behind"},
+      {"received": "2026-12-21T12:50:00.000000Z", "tenths": 12001, "value_utc": "2026-12-21T12:20:00.100000Z", "why": "29 min 59.9 s behind, same hour"},
+      {"received": "2026-12-21T12:50:00.000000Z", "tenths": 12000, "value_utc": "2026-12-21T12:20:00.000000Z", "why": "exactly 30 min from both hours: the earlier"},
+      {"received": "2026-12-21T12:50:00.000000Z", "tenths": 11999, "value_utc": "2026-12-21T13:19:59.900000Z", "why": "29 min 59.9 s ahead, next hour"},
+      {"received": "1970-01-01T00:00:00.000000Z", "tenths": 1, "value_utc": "1970-01-01T00:00:00.100000Z", "why": "the first hour there is"},
+      {"received": "1970-01-01T00:00:00.000000Z", "tenths": 35999, "value_utc": null, "why": "no hour before the first"}
+    ]
+  },
+  "absent": {
+    "note": "A frame cut to this many bytes, and what its envelope must list as absent. from_end counts back from the whole frame. The controller of the Bluetooth cases reports address type and advertising type only.",
+    "cases": [
+      {"vector": "bcn-ordinary", "from_end": 205, "absent": [{"slot": "vendor_type", "reason": "cut_short"}, {"slot": "message_counter", "reason": "cut_short"}]},
+      {"vector": "bcn-ordinary", "from_end": 204, "absent": [{"slot": "message_counter", "reason": "cut_short"}]},
+      {"vector": "bcn-ordinary", "from_end": 203, "absent": []},
+      {"vector": "bcn-ordinary", "from_end": 0, "absent": []},
+      {"vector": "nan-ordinary", "length": 39, "absent": [{"slot": "instance_id", "reason": "cut_short"}, {"slot": "requestor_id", "reason": "cut_short"}, {"slot": "service_control", "reason": "cut_short"}, {"slot": "service_info_length", "reason": "cut_short"}, {"slot": "message_counter", "reason": "cut_short"}, {"slot": "sdea", "reason": "cut_short"}]},
+      {"vector": "nan-ordinary", "length": 40, "absent": [{"slot": "requestor_id", "reason": "cut_short"}, {"slot": "service_control", "reason": "cut_short"}, {"slot": "service_info_length", "reason": "cut_short"}, {"slot": "message_counter", "reason": "cut_short"}, {"slot": "sdea", "reason": "cut_short"}]},
+      {"vector": "nan-ordinary", "length": 41, "absent": [{"slot": "service_control", "reason": "cut_short"}, {"slot": "service_info_length", "reason": "cut_short"}, {"slot": "message_counter", "reason": "cut_short"}, {"slot": "sdea", "reason": "cut_short"}]},
+      {"vector": "nan-ordinary", "length": 42, "absent": [{"slot": "service_info_length", "reason": "cut_short"}, {"slot": "message_counter", "reason": "cut_short"}, {"slot": "sdea", "reason": "cut_short"}]},
+      {"vector": "nan-ordinary", "length": 43, "absent": [{"slot": "message_counter", "reason": "cut_short"}, {"slot": "sdea", "reason": "cut_short"}]},
+      {"vector": "nan-ordinary", "length": 44, "absent": [{"slot": "sdea", "reason": "cut_short"}]},
+      {"vector": "nan-ordinary", "from_end": 7, "absent": [{"slot": "sdea", "reason": "not_sent"}]},
+      {"vector": "nan-ordinary", "from_end": 6, "absent": [{"slot": "sdea", "reason": "cut_short"}]},
+      {"vector": "nan-ordinary", "from_end": 2, "absent": [{"slot": "sdea", "reason": "cut_short"}]},
+      {"vector": "nan-ordinary", "from_end": 1, "absent": [{"slot": "sdea.service_update_indicator", "reason": "cut_short"}]},
+      {"vector": "nan-ordinary", "from_end": 0, "absent": []},
+      {"vector": "nan-control-0x11", "from_end": 0, "absent": [{"slot": "service_info_length", "reason": "unreadable"}, {"slot": "message_counter", "reason": "unreadable"}]},
+      {"vector": "bt4-location-first", "length": 4, "absent": [{"slot": "application_code", "reason": "cut_short"}, {"slot": "message_counter", "reason": "cut_short"}, {"slot": "tx_power_dbm", "reason": "not_reported"}]},
+      {"vector": "bt4-location-first", "length": 5, "absent": [{"slot": "message_counter", "reason": "cut_short"}, {"slot": "tx_power_dbm", "reason": "not_reported"}]},
+      {"vector": "bt4-location-first", "from_end": 0, "absent": [{"slot": "tx_power_dbm", "reason": "not_reported"}]},
+      {"vector": "bt5-ordinary", "from_end": 0, "absent": [{"slot": "secondary_phy", "reason": "not_reported"}, {"slot": "adi_data_id", "reason": "not_reported"}, {"slot": "adi_set_id", "reason": "not_reported"}, {"slot": "secondary_length", "reason": "not_reported"}, {"slot": "tx_power_dbm", "reason": "not_reported"}]},
+      {"vector": "nan-sync-beacon", "length": 42, "absent": [{"slot": "master_preference", "reason": "cut_short"}, {"slot": "random_factor", "reason": "cut_short"}, {"slot": "cluster_attribute_hex", "reason": "cut_short"}]},
+      {"vector": "nan-sync-beacon", "length": 45, "absent": [{"slot": "master_preference", "reason": "cut_short"}, {"slot": "random_factor", "reason": "cut_short"}, {"slot": "cluster_attribute_hex", "reason": "cut_short"}]},
+      {"vector": "nan-sync-beacon", "length": 46, "absent": [{"slot": "random_factor", "reason": "cut_short"}, {"slot": "cluster_attribute_hex", "reason": "cut_short"}]},
+      {"vector": "nan-sync-beacon", "length": 47, "absent": [{"slot": "cluster_attribute_hex", "reason": "cut_short"}]},
+      {"vector": "nan-sync-beacon", "from_end": 0, "absent": []}
+    ]
+  },
+  "nan_sync_beacon": {"transport": "wifi_nan", "nan_sync": {"frame_type": 0, "frame_subtype": 8, "transmitter_address_hex": "021122334455", "cluster_id_hex": "506f9a0100ff", "master_preference": 254, "random_factor": 234, "cluster_attribute_hex": "021122334455eafe0000000000", "announces_remote_id": true}},
+  "advertising_type": {
+    "note": "A Bluetooth 4 frame. The same number means different things in the two lists, so the list is named.",
+    "cases": [
+      {"list": "hci_extended_event_type", "code": 16, "conforming": true},
+      {"list": "hci_extended_event_type", "code": 3, "conforming": false},
+      {"list": "hci_legacy_event_type", "code": 3, "conforming": true},
+      {"list": "hci_legacy_event_type", "code": 0, "conforming": false},
+      {"list": "hci_legacy_event_type", "code": 16, "conforming": false}
+    ]
+  },
+  "clock": {
+    "note": "gps: the engine's GPS check has passed. kernel: whether the kernel says the clock is synchronised; null when it cannot be read.",
+    "cases": [
+      {"gps": true, "kernel": false, "trust": "trusted", "source": "gps"},
+      {"gps": true, "kernel": true, "trust": "trusted", "source": "gps"},
+      {"gps": true, "kernel": null, "trust": "trusted", "source": "gps"},
+      {"gps": false, "kernel": true, "trust": "trusted", "source": "network"},
+      {"gps": false, "kernel": false, "trust": "untrusted", "source": "system"},
+      {"gps": false, "kernel": null, "trust": "unknown", "source": "system"}
+    ],
+    "kernel_note": "What adjtimex(2) returns, and what it means. maxerror is in microseconds. The kernel sets it to 16 s, its limit, at boot and at every step of the clock, whatever a battery clock says; only a time service lowers it, and without one it climbs back.",
+    "kernel_cases": [
+      {"result": 0, "maxerror": 460000, "synchronised": true},
+      {"result": 0, "maxerror": 15999999, "synchronised": true},
+      {"result": 5, "maxerror": 16000000, "synchronised": false},
+      {"result": 0, "maxerror": 16000000, "synchronised": false},
+      {"result": 5, "maxerror": 460000, "synchronised": true},
+      {"result": -1, "maxerror": 0, "synchronised": null}
+    ]
+  }
+}

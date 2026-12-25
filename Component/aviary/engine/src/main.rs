@@ -15,6 +15,8 @@ mod clock_discipline; // #183 — GPS clock discipline (no-RTC time correctness)
 mod credential_renewal;
 mod dedup;
 mod forensic;
+#[allow(dead_code)] // Read by tests only until the engine moves to G2 output.
+mod g2_input;
 mod heartbeat;
 mod hunter;
 mod identity;

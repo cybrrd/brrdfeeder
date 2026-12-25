@@ -211,6 +211,28 @@ mod tests {
         assert_eq!(data.drone_id, "CYBRRD-NO-LOCATION-A");
     }
 
+    /// Only a missing Location may be called one: a Location without a position is something else.
+    #[test]
+    fn no_location_is_reported_only_when_none_arrived() {
+        let reason = |operational_status| {
+            let pack = RidPack {
+                operational_status,
+                ..decode_message_pack(&synthesize_pack(b"CYBRRD-NO-REASON", 0, 0, 0)).unwrap()
+            };
+            let pack = RidPack {
+                position_unknown_reason: None,
+                ..pack
+            };
+            let data = telemetry_from_pack(pack, [0; 6], -50).unwrap();
+            data.position_unknown_reason
+        };
+        assert_eq!(reason(Some(2)), None);
+        assert_eq!(
+            reason(None),
+            Some(crate::models::PositionUnknownReason::NoLocation)
+        );
+    }
+
     #[test]
     fn rejects_non_pack_header() {
         let mut buf = vec![0u8; 30];

@@ -125,6 +125,18 @@ uninstall destination: the projected path set is identical before and after
 the refresh. Existing root-only runtime cleanup remains responsible for the
 state file. The first-fix PTY suite exercises identity handoff and replacement
 refusal; the engine PTY test exercises the PMTK write gate.
+## Receiver evidence census review (0.95 development)
+
+`engine/src/g2_input.rs` reads captured bytes and clock values in memory, and the
+Bluetooth report carries one more member. The new expressions are slices,
+lengths and fixed reason names. None opens, names or writes a file, and the
+projected path set is identical before and after the refresh.
+
+The clock check that followed asks the kernel, read-only, whether a time service
+keeps the clock synchronised (`adjtimex` with no change requested). Its new
+expressions are fixed trust and source names. It touches no file, and the
+projected path set is again identical.
+
 ## Helper 5 qualification tools (0.9.1 candidate)
 
 The helper target/diagnostic changes alter string expressions but introduce no

@@ -35,6 +35,8 @@ use heapless::String;
 
 #[cfg(test)]
 mod differential;
+pub mod message;
+pub mod pack;
 
 /// ASTM UAS-ID / Operator-ID field width (bytes). Capacity for serial,
 /// registration, and operator-id heapless strings.

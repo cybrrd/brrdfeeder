@@ -6,7 +6,10 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod astm;
+mod authentication;
 pub mod ble;
 pub mod models;
 mod nan;
+pub mod observation;
+pub mod record;
 pub mod router;

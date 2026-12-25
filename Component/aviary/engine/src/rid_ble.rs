@@ -219,8 +219,12 @@ impl RidBle {
         }
     }
 
-    fn count_lost(&self, socket: &HciSocket, total: &mut crate::g2_records::Total) {
-        if let (Some(tap), Some(now)) = (&self.3, dropped(socket.0.as_raw_fd())) {
+    pub(crate) fn count_lost(
+        &self,
+        socket: std::os::fd::RawFd,
+        total: &mut crate::g2_records::Total,
+    ) {
+        if let (Some(tap), Some(now)) = (&self.3, dropped(socket)) {
             tap.unseen(
                 cybrrd_rid_protocol::record::Radio::Bluetooth,
                 total.increase(now),
@@ -338,7 +342,7 @@ impl RidBle {
                     }
                 }
                 _ = ticker.tick() => {
-                    self.count_lost(&socket, &mut total);
+                    self.count_lost(socket.0.as_raw_fd(), &mut total);
                     if quiet_expired(last_ad.elapsed(), quiet) {
                         transition(ctx, health, SensorState::Degraded, Some("no advertisers".into()), false);
                     }
@@ -372,7 +376,7 @@ impl RidBle {
                 }
             }
         }
-        self.count_lost(&socket, &mut total);
+        self.count_lost(socket.0.as_raw_fd(), &mut total);
         let (opcode, params) = scan_enable(extended, false);
         socket.command(opcode, &params).await?;
         println!("[rid_ble] passive scan stopped");

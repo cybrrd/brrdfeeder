@@ -1823,7 +1823,7 @@
     "call runtime . select (& self . 0 . adapter)": 1,
     "call select_adapter_with (Path :: new ( HCI_SYSFS ), identity, | index, _ | { controller_address ( index ) })": 1,
     "call self . command (opcode, params)": 1,
-    "call self . count_lost (& socket, & mut total)": 2,
+    "call self . count_lost (socket . 0 . as_raw_fd ( ), & mut total)": 2,
     "call self . inventory (None, health)": 2,
     "call self . inventory (Some ( & controller ), health)": 1,
     "call self . receive (& packet)": 1,

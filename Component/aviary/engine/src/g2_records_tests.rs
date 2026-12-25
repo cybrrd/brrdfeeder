@@ -1085,6 +1085,28 @@ fn the_system_counts_what_a_full_socket_drops() {
     let read = std::iter::from_fn(|| receiver.recv(&mut buffer).ok()).count();
     assert!(read < sent);
     assert_eq!(dropped() as usize, sent - read);
+
+    // The Bluetooth receiver reports them, once.
+    let dir = Dir::new("socket");
+    let (tap, mut writer) = prepare(dir.config(), "test-node", Arc::new(TimeTrust::new()), 8);
+    let ble = RidBle(
+        crate::node_config::RidBleYaml::absent(),
+        Arc::default(),
+        Arc::default(),
+        Some(tap),
+    );
+    let mut total = Total::default();
+    for _ in 0..2 {
+        ble.count_lost(receiver.as_raw_fd(), &mut total);
+        writer.write_report();
+    }
+    let [report] = &dir.lines()[..] else {
+        panic!("{:?}", dir.lines());
+    };
+    assert_eq!(
+        report["lost_unseen"],
+        json!([{"radio": "bluetooth", "count": sent - read}])
+    );
 }
 
 /// Needs a network of its own: `unshare -rn` runs it as an ordinary user.

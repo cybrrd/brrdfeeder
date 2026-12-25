@@ -9,7 +9,8 @@
 
 use crate::clock_discipline::TimeTrust;
 use crate::g2_input::{
-    event_transport, kernel_synchronised, reception, reports, wifi, wifi_transport, Report,
+    event_transport, kernel_synchronised, reception, reports, wifi, wifi_transport, Advertisement,
+    Joiner, Report,
 };
 use crate::node_config::G2RecordsYaml;
 use cybrrd_rid_protocol::record::{Reception, Recorder, Transport};
@@ -90,6 +91,7 @@ fn prepare(cfg: G2RecordsYaml, node: &str, trust: Arc<TimeTrust>, size: usize) -
     let writer = Writer {
         items,
         recorder: Recorder::new(node, env!("CARGO_PKG_VERSION"), random),
+        joiner: Joiner::default(),
         files: Files::new(cfg),
         report_every: REPORT_EVERY,
         shared: Arc::clone(&shared),
@@ -195,6 +197,7 @@ impl Tap {
 struct Writer {
     items: Receiver<Item>,
     recorder: Recorder,
+    joiner: Joiner,
     files: Files,
     report_every: Duration,
     shared: Arc<Shared>,
@@ -211,12 +214,14 @@ impl Writer {
         loop {
             match self.items.recv_timeout(SYNC_EVERY.min(self.report_every)) {
                 Ok(Item::Finish(done)) => {
+                    self.write_unfinished();
                     self.write_report();
                     self.files.sync();
                     let _ = done.send(());
                 }
                 Ok(item) => self.write_item(item),
-                Err(RecvTimeoutError::Timeout) => {}
+                // Nothing came for a while, so neither will the rest of an advertisement.
+                Err(RecvTimeoutError::Timeout) => self.write_unfinished(),
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             if reported.elapsed() >= self.report_every {
@@ -228,8 +233,21 @@ impl Writer {
                 self.files.sync();
             }
         }
+        self.write_unfinished();
         self.write_report();
         self.files.sync();
+    }
+
+    fn write_advertisements(&mut self, advertisements: Vec<Advertisement>) {
+        for a in advertisements {
+            let records = self.recorder.bluetooth(&a.data, a.controller, &a.reception);
+            self.write(Transport::of_bluetooth(&a.controller), &records);
+        }
+    }
+
+    fn write_unfinished(&mut self) {
+        let unfinished = self.joiner.expired(u64::MAX);
+        self.write_advertisements(unfinished);
     }
 
     fn write_item(&mut self, item: Item) {
@@ -257,13 +275,14 @@ impl Writer {
                             data,
                             controller,
                             rssi_dbm,
+                            piece,
                         } => {
                             let reception = Reception {
                                 rssi_dbm,
                                 ..reception
                             };
-                            let records = self.recorder.bluetooth(data, controller, &reception);
-                            self.write(Transport::of_bluetooth(&controller), &records);
+                            let done = self.joiner.add(piece, data, controller, reception);
+                            self.write_advertisements(done);
                         }
                         Report::Unusable { transport, reason } => {
                             self.recorder.drop_frame(transport, reason);

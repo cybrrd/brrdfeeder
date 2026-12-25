@@ -2,6 +2,16 @@
 <!-- SPDX-FileCopyrightText: 2026 Macawi LLC -->
 # Changelog
 
+## 0.95 — In development
+
+- Signal strength of Wi-Fi Remote ID (`signal_rssi_dbm`) is now that of the frame.
+  On adapters with several antennas it was the last antenna's, up to 23 dB lower in
+  our recordings. Readings sent by earlier versions stay as they were, so values
+  before and after the update are not comparable on those adapters.
+- `capture.g2_records` (off by default) keeps complete local records of Remote ID
+  frames, now also of Bluetooth advertisements that the controller split or cut.
+  Nothing is sent.
+
 ## 0.9.1 — Unreleased candidate
 
 - Admit Bluetooth 0bda:876e/0bda:8771/0bda:a728; report observed long-range capability and retain legacy capture after extended-scan refusal. Add cumulative Bluetooth decoder/drop diagnostics to operational reports. 8771 native proof remains pending.

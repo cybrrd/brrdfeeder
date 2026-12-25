@@ -516,8 +516,7 @@ fn ingest_monitor_frame(
     let rtap = radiotap::Radiotap::from_bytes(radiotap_bytes).ok();
     let rssi_dbm = rtap
         .as_ref()
-        .and_then(|r| r.antenna_signal)
-        .map(|s| s.value as i32)
+        .and_then(|_| crate::g2_input::signal_dbm(radiotap_bytes))
         .unwrap_or(-100);
     let freq_mhz = rtap
         .as_ref()

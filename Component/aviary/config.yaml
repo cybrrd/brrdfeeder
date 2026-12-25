@@ -37,6 +37,7 @@ capture:
   # WHEN-to-tune: {} uses the defaults below: 256 MiB in all, about 58,000 Wi-Fi frames. The oldest
   # file goes when the limit is reached, so max_files times max_bytes is the most disk it can use.
   # DEPENDS: directory writable by the engine. Uninstall removes only the default directory.
+  # Remove this setting before going back to an engine without it: that engine refuses to start on it.
   # Files hold drone and operator positions; they are readable by the engine's account only.
   g2_records: null
   # g2_records:

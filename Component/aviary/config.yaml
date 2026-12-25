@@ -31,6 +31,18 @@ node:
 capture:
   # Opt-in only. A configured ring defaults to 4 x 8MiB, max age 24h.
   savefile: null
+  # WHAT: write a G2 record (raw frame plus every decoded field) of every Remote ID frame received,
+  # over Wi-Fi and Bluetooth, to local files. Off when absent or null. Nothing is sent.
+  # WHY: check the new record against other decoders before anything depends on it.
+  # WHEN-to-tune: {} uses the defaults below: 256 MiB in all, about 58,000 Wi-Fi frames. The oldest
+  # file goes when the limit is reached, so max_files times max_bytes is the most disk it can use.
+  # DEPENDS: directory writable by the engine. Uninstall removes only the default directory.
+  # Files hold drone and operator positions; they are readable by the engine's account only.
+  g2_records: null
+  # g2_records:
+  #   directory: /var/lib/brrdfeeder/g2
+  #   max_bytes: 33554432   # one file, 1 MiB to 256 MiB
+  #   max_files: 8          # 2 to 16
   # Monitor-mode-capable Wi-Fi interface (ALFA). Kernel iface name or a
   # udev-stable name — see the Handbook, ch. 2.2 (Kernel & Serial Gating).
   interface: "wlan1"

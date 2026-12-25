@@ -162,6 +162,7 @@ async fn hotplug_supervisor_absent_add_unplug_replug_without_config_writes() {
         RidBleYaml::absent(),
         Arc::new(arc_swap::ArcSwapOption::empty()),
         Arc::new(crate::status::FrameActivity::default()),
+        None,
     );
     let health = Arc::new(ArcSwap::from_pointee(SensorHealth::initializing("rid_ble")));
     let (tx, _rx) = mpsc::channel(2);
@@ -209,6 +210,7 @@ async fn hotplug_explicit_off_never_selects_or_captures() {
         },
         Arc::new(arc_swap::ArcSwapOption::empty()),
         Arc::new(crate::status::FrameActivity::default()),
+        None,
     );
     let health = Arc::new(ArcSwap::from_pointee(SensorHealth::initializing("rid_ble")));
     let (tx, _rx) = mpsc::channel(2);
@@ -287,6 +289,7 @@ async fn hotplug_running_auto_to_off_after_documented_restart_without_receipt() 
         load(),
         inventory.clone(),
         Arc::new(crate::status::FrameActivity::default()),
+        None,
     );
     let health = Arc::new(ArcSwap::from_pointee(SensorHealth::initializing("rid_ble")));
     let (tx, _rx) = mpsc::channel(2);
@@ -317,6 +320,7 @@ async fn hotplug_running_auto_to_off_after_documented_restart_without_receipt() 
         load(),
         inventory.clone(),
         Arc::new(crate::status::FrameActivity::default()),
+        None,
     );
     tokio::time::timeout(
         Duration::from_secs(1),

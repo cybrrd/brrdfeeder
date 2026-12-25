@@ -33,6 +33,8 @@ RULES=[
     ('renewal-temporary', "r'\\.renew-U[A-Z2-7]{55}'", "r'\\.missing-U[A-Z2-7]{55}'"),
     ('capture-directory', "elif path == STATE / 'capture':", "elif path == STATE / 'missing-capture':"),
     ('capture-slot', "r'capture-(0[0-9]|1[0-5])\\.pcap'", "r'capture-(1[0-5])\\.pcap'"),
+    ('g2-directory', "elif path == STATE / 'g2':", "elif path == STATE / 'missing-g2':"),
+    ('g2-file', "r'g2-[0-9]{20}\\.jsonl'", "r'missing-[0-9]{20}\\.jsonl'"),
     ('legacy-status', "(name == 'status.json' or", "(False or"),
     ('legacy-status-temporary', "r'status\\.json\\.tmp\\.[1-9][0-9]*\\.(0|[1-9][0-9]*)'", "r'missing\\.json\\.tmp\\.[1-9][0-9]*\\.(0|[1-9][0-9]*)'"),
     ('pending-target', "(name == 'pending_update.json' or go_temporary", "(False or go_temporary"),

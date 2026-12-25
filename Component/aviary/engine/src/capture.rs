@@ -228,6 +228,7 @@ pub async fn start_capture_loop(
     observation_store: Option<Arc<crate::tick_publisher::ObservationStore>>,
     forensic_config: Option<crate::node_config::SavefileYaml>,
     forensic_audit: mpsc::Sender<crate::audit::SubstrateAuditEvent>,
+    g2_records: Option<crate::g2_records::Tap>,
 ) {
     println!("[*] Target interface: {}", interface);
     println!(
@@ -372,6 +373,7 @@ pub async fn start_capture_loop(
         // observability flag (logged exactly once per outer iteration when
         // the stamper first transitions from static-fallback to GPS-derived).
         let inner_gps = Arc::clone(&gps_latest);
+        let inner_g2 = g2_records.clone();
 
         // ── INNER loop: the hot capture path ──
         let mut handle = tokio::task::spawn_blocking(move || -> InnerExit {
@@ -417,30 +419,12 @@ pub async fn start_capture_loop(
 
                 recorder.write(&packet);
 
-                let Some((mut data, freq_mhz)) = ingest_monitor_frame(packet.data) else {
-                    // Not a drone-class frame. Still check the restart
-                    // flag so a stall during a quiet-DJI / busy-Wi-Fi
-                    // window is still responsive.
-                    if inner_liveness.restart_requested.load(Ordering::Relaxed) {
-                        return InnerExit::RestartRequested;
-                    }
-                    continue;
-                };
-
-                // C4 — stamp the receive channel on every Wi-Fi
-                // observation: radiotap-measured when the driver reports
-                // it (truth), else the hunter's configured channel
-                // (declared, never invented — a zero hunter channel
-                // means "unknown" and the field stays absent).
-                stamp_rx_channel(
-                    &mut data,
-                    freq_mhz,
-                    stamp_hunter
-                        .as_ref()
-                        .map(|h| h.current_channel.load(Ordering::Relaxed)),
-                );
-
-                if !pipeline.forward(data) {
+                if !receive(
+                    &packet,
+                    inner_g2.as_ref(),
+                    stamp_hunter.as_deref(),
+                    &mut pipeline,
+                ) {
                     return InnerExit::ChannelClosed;
                 }
 
@@ -551,6 +535,28 @@ fn ingest_monitor_frame(
     }
     let data = cybrrd_rid_protocol::router::ingest_frame(dot11, rssi_dbm)?;
     Some((data, freq_mhz))
+}
+
+/// Take one captured packet. False means the backhaul receiver is closed; caller must stop.
+pub(crate) fn receive(
+    packet: &pcap::Packet<'_>,
+    g2_records: Option<&crate::g2_records::Tap>,
+    hunter: Option<&HunterState>,
+    pipeline: &mut PostParse,
+) -> bool {
+    let configured = || hunter.map(|h| h.current_channel.load(Ordering::Relaxed));
+    // First, so that nothing below can filter what is recorded.
+    if let Some(tap) = g2_records {
+        tap.wifi(packet, configured());
+    }
+    let Some((mut data, freq_mhz)) = ingest_monitor_frame(packet.data) else {
+        return true; // Not a drone-class frame.
+    };
+    // C4 — stamp the receive channel on every Wi-Fi observation: radiotap-measured when the driver
+    // reports it (truth), else the hunter's configured channel (declared, never invented — a zero
+    // hunter channel means "unknown" and the field stays absent).
+    stamp_rx_channel(&mut data, freq_mhz, configured());
+    pipeline.forward(data)
 }
 
 /// C4 — stamp `rx_channel` + `rx_channel_source` on a Wi-Fi observation.

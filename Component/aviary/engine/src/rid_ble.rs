@@ -109,15 +109,14 @@ pub struct Advertisement {
     pub addr: [u8; 6],
     pub rssi: i32,
     pub meta: BleMeta,
-    /// Everything the controller reported, for the G2 record. Today's output does not use it.
-    #[allow(dead_code)]
-    pub controller: Option<cybrrd_rid_protocol::observation::Controller>,
 }
 
 pub struct RidBle(
     pub RidBleYaml,
     pub Arc<arc_swap::ArcSwapOption<crate::status::BleInventory>>,
     pub Arc<crate::status::FrameActivity>,
+    /// Optional recording of every report, before any is refused.
+    pub Option<crate::g2_records::Tap>,
 );
 
 impl Sensor for RidBle {
@@ -218,6 +217,13 @@ impl RidBle {
                 _ = tokio::time::sleep(retry) => {},
             }
         }
+    }
+
+    pub(crate) fn receive(&self, packet: &[u8]) -> io::Result<(usize, Vec<Advertisement>, bool)> {
+        if let Some(tap) = &self.3 {
+            tap.bluetooth(packet);
+        }
+        advertising_reports(packet)
     }
 
     async fn run(
@@ -331,7 +337,7 @@ impl RidBle {
                     if packet.get(..2) == Some(&[4, 0x10]) {
                         return Err(io::Error::other("HCI hardware error"));
                     }
-                    let (seen, reports, coded_report) = advertising_reports(&packet)?;
+                    let (seen, reports, coded_report) = self.receive(&packet)?;
                     if coded_report { LongRange::Observed.publish(); }
                     if seen > 0 {
                         self.2.record(seen as u64);
@@ -618,19 +624,11 @@ fn advertising_reports(packet: &[u8]) -> io::Result<(usize, Vec<Advertisement>, 
             let mut addr = [0; 6];
             addr.copy_from_slice(addr_bytes);
             addr.reverse();
-            let controller = if kind == 2 {
-                h.first_chunk().map(crate::g2_input::legacy_report)
-            } else {
-                h.first_chunk()
-                    .and_then(crate::g2_input::extended_report)
-                    .map(|(controller, _)| controller)
-            };
             out.push(Advertisement {
                 ad: ad.to_vec(),
                 addr,
                 rssi: i32::from(rssi),
                 meta,
-                controller,
             });
         }
         cursor = end + usize::from(kind == 2);
@@ -1059,6 +1057,7 @@ mod tests {
             },
             Arc::new(arc_swap::ArcSwapOption::empty()),
             Arc::new(crate::status::FrameActivity::default()),
+            None,
         )
         .start(ctx);
         assert!(disabled.readings.recv().await.is_none());
@@ -1381,6 +1380,7 @@ mod bluetooth_diagnostics_tests {
             RidBleYaml::absent(),
             Arc::new(arc_swap::ArcSwapOption::empty()),
             Arc::new(crate::status::FrameActivity::default()),
+            None,
         );
         let health = Arc::new(ArcSwap::from_pointee(SensorHealth::initializing("rid_ble")));
         LongRange::Observed.publish();

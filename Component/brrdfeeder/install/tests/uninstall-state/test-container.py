@@ -46,7 +46,7 @@ class Layouts(Fixture):
                 self.refused('unrecognised')
 
     def test_unknown_secret_and_capture_children(self):
-        for tree in (S/'credentials',S/'capture',S/'outage'):
+        for tree in (S/'credentials',S/'capture',S/'g2',S/'outage'):
             with self.subTest(tree=str(tree)):
                 self.seed(optional=True); file(tree/'operator-keeps-this',0o600,UID,GID)
                 self.refused('unknown')
@@ -60,7 +60,7 @@ class Safety(Fixture):
     def test_every_new_file_rejects_symlink_and_second_link(self):
         paths=[S/'outage/00000000000000000001.seg',S/'outage/gaps.slots',S/'outage/lock',S/'outage/cursor.json',S/'outage/cursor.json.tmp',S/'release_attempt.json',P/'attempt.json',S/'status.json',S/'status.json.tmp.101.0',
                S/'credentials/brrdfeeder.creds',S/'credentials/previous.creds',S/'credentials'/RENEW,
-               S/'credentials/.renew.lock',S/'capture/capture-00.pcap',
+               S/'credentials/.renew.lock',S/'capture/capture-00.pcap',S/'g2/g2-00000000000000000001.jsonl',
                P/'.host-recover-abcd_123',E/'.host-recover-abcd_123',E/'.config.yaml-abcd_123',E/'.update-0']
         for path in paths:
             for kind in ('symlink','hardlink'):
@@ -116,7 +116,7 @@ class Safety(Fixture):
     def test_new_records_and_temporaries_require_expected_metadata(self):
         for path in (S/'release_attempt.json',P/'attempt.json',E/'.update-0',
                      E/'.host-recover-abcd_123',E/'.config.yaml-abcd_123',P/'.host-recover-abcd_123',
-                     S/'status.json',S/'capture/capture-00.pcap'):
+                     S/'status.json',S/'capture/capture-00.pcap',S/'g2/g2-00000000000000000001.jsonl'):
             for change in ('mode','owner'):
                 with self.subTest(path=str(path),change=change):
                     self.seed(optional=True,crash=True)
@@ -130,12 +130,12 @@ class Safety(Fixture):
                           (P,'.host-recover-too-long-name'),(E,'.host-recover-ABCDEFGH'),
                           (E,'.config.yaml-toolong123'),(S,'status.json.tmp.0.0'),
                           (S,'status.json.tmp.1.x'),(S,'status.json.tmp.4294967296.0'),
-                          (S,'status.json.tmp.1.18446744073709551616'),(S/'capture','capture-16.pcap'),
+                          (S,'status.json.tmp.1.18446744073709551616'),(S/'capture','capture-16.pcap'),(S/'g2','g2-1.jsonl'),
                           (S/'credentials','.renew-'+('U'+'A'*55))]:
             with self.subTest(name=name):
                 self.seed(optional=True,crash=True)
-                file(root/name,0o600,UID if root in (S,S/'capture',S/'credentials') else 0,
-                     GID if root in (S,S/'capture',S/'credentials') else 0)
+                file(root/name,0o600,UID if root in (S,S/'capture',S/'g2',S/'credentials') else 0,
+                     GID if root in (S,S/'capture',S/'g2',S/'credentials') else 0)
                 self.refused('REFUSED')
 
     def test_optional_paths_require_matching_config(self):

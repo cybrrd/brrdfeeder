@@ -263,7 +263,16 @@ fn periodic_mixed_reproducers_and_framing() {
     assert!(advertising_reports(&short).is_err());
 }
 
-/// A report as the controller sends it, through this module's parser, to a G2 record.
+fn whole(event: &[u8]) -> (&[u8], cybrrd_rid_protocol::observation::Controller) {
+    match crate::g2_input::reports(event).remove(0) {
+        crate::g2_input::Report::Whole {
+            data, controller, ..
+        } => (data, controller),
+        crate::g2_input::Report::Unusable { reason, .. } => panic!("{reason}"),
+    }
+}
+
+/// A report as the controller sends it, to a G2 record.
 #[test]
 fn a_report_gives_the_g2_record_its_framing() {
     use cybrrd_rid_protocol::record::{Recorder, Transport};
@@ -294,10 +303,8 @@ fn a_report_gives_the_g2_record_its_framing() {
         let mut p = event(&[h]);
         let start = p.len() - ad.len();
         p[start..].copy_from_slice(&ad);
-        let (_, ads, _) = advertising_reports(&p).unwrap();
-        recorder
-            .bluetooth(&ads[0].ad, ads[0].controller.unwrap(), &received)
-            .remove(0)
+        let (data, controller) = whole(&p);
+        recorder.bluetooth(data, controller, &received).remove(0)
     };
 
     let mut h = [0; 24];
@@ -329,11 +336,10 @@ fn a_report_gives_the_g2_record_its_framing() {
     p.extend(&ad);
     p.push(200);
     p[2] = (p.len() - 3) as u8;
-    let (_, ads, _) = advertising_reports(&p).unwrap();
-    let c = ads[0].controller.unwrap();
+    let (ad, c) = whole(&p);
     assert_eq!(c.address, [1, 2, 3, 4, 5, 6]);
     assert_eq!(Transport::of_bluetooth(&c), Transport::Bluetooth4);
-    let r = recorder.bluetooth(&ads[0].ad, c, &received).remove(0);
+    let r = recorder.bluetooth(ad, c, &received).remove(0);
     assert_eq!(r["bt4"]["advertising_type"], 3);
     assert_eq!(r["bt4"]["advertising_type_list"], "hci_legacy_event_type");
     assert!(r.get("nonconformities").is_none());

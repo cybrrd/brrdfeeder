@@ -2058,6 +2058,12 @@ def validate(path, uid, gid):
                     or segment is not None and int(child.name[:20]) <= 0xffffffffffffffff,
                     'unknown outage spool artifact', child)
             owned_file(child, uid, gid, (0o600,))
+    elif path == STATE / 'g2':
+        # No configuration needed: turning the setting off leaves its files behind.
+        owned_directory(path, uid, gid, (0o700,))
+        for child in path.iterdir():
+            require(re.fullmatch(r'g2-[0-9]{20}\.jsonl', child.name), 'unknown G2 record file', child)
+            owned_file(child, uid, gid, (0o600,))
     elif path == STATE / 'capture':
         require(configured('capture'), 'capture savefile is not configured here', path)
         # create_dir_all inherits the normal service umask; sensor files remain
@@ -2324,7 +2330,7 @@ done
 for entry in /var/lib/brrdfeeder/*; do
   case ${entry##*/} in policy_state.json|pending_update.json|pending_update.failed|update_outcome.json|update_transaction.json|release_currency.json|*.tmp|.update-*|.pending-*) ;;
     engine_policy_outcome.json|release_attempt.json|status.json|status.json.tmp.*) safe_added_state "$entry"; continue;;
-    credentials|capture|outage) safe_tree "$entry"; safe_added_state "$entry"; continue;;
+    credentials|capture|g2|outage) safe_tree "$entry"; safe_added_state "$entry"; continue;;
     upward) safe_tree "$entry"; continue;;
     .config|.local|.cache) service_home_residue "$entry"; continue;;
     *) refuse_entry "$entry" 'unrecognised engine state';; esac

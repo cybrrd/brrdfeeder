@@ -106,6 +106,8 @@ pub struct CaptureYaml {
     pub adapter_usb_id: Option<String>,
     /// Disabled by default. When enabled, a private size/age-bounded pcap ring.
     pub savefile: Option<SavefileYaml>,
+    /// Disabled by default. When set, G2 records of every Remote ID frame go to local files.
+    pub g2_records: Option<G2RecordsYaml>,
     /// Wave 7.1 Hunter (Kittler Substrate Defense) — channel rotation
     /// state machine. Disabled by default for backward compat with
     /// pre-Wave-7 deployments where the operator manually pre-locks
@@ -525,6 +527,9 @@ impl EngineConfig {
         if let Some(savefile) = &cfg.capture.savefile {
             savefile.validate()?;
         }
+        if let Some(records) = &cfg.capture.g2_records {
+            records.validate()?;
+        }
         let loc = &cfg.node.location;
         if !loc.latitude.is_finite()
             || !(-90.0..=90.0).contains(&loc.latitude)
@@ -629,6 +634,37 @@ impl SavefileYaml {
             || !(1..=7 * 86400).contains(&self.max_age_secs)
         {
             return Err("capture.savefile requires absolute directory, 64KiB..64MiB/file, 1..16 files, 1s..7d age".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct G2RecordsYaml {
+    pub directory: std::path::PathBuf,
+    pub max_bytes: u64,
+    pub max_files: usize,
+}
+impl Default for G2RecordsYaml {
+    fn default() -> Self {
+        Self {
+            directory: "/var/lib/brrdfeeder/g2".into(),
+            max_bytes: 32 * 1024 * 1024,
+            max_files: 8,
+        }
+    }
+}
+impl G2RecordsYaml {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.directory.is_absolute()
+            || !(1024 * 1024..=256 * 1024 * 1024).contains(&self.max_bytes)
+            || !(2..=16).contains(&self.max_files)
+        {
+            return Err(
+                "capture.g2_records requires absolute directory, 1MiB..256MiB/file, 2..16 files"
+                    .into(),
+            );
         }
         Ok(())
     }

@@ -15,8 +15,8 @@ mod clock_discipline; // #183 — GPS clock discipline (no-RTC time correctness)
 mod credential_renewal;
 mod dedup;
 mod forensic;
-#[allow(dead_code)] // Read by tests only until the engine moves to G2 output.
 mod g2_input;
+mod g2_records;
 mod heartbeat;
 mod hunter;
 mod identity;
@@ -442,6 +442,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // cold-booted feeder stamps frames with a stale clock that the Bohr Spool
     // drops as a causality violation.
     let time_trust = Arc::new(clock_discipline::TimeTrust::new());
+    // Local files only, and only when configured. A failure to start must not stop reception.
+    let g2_records = cfg.capture.g2_records.clone().and_then(|config| {
+        g2_records::start(config, &node.id, Arc::clone(&time_trust))
+            .inspect_err(|error| eprintln!("[g2-records] not started: {error}"))
+            .ok()
+    });
     credential_renewal::start(
         cfg.backhaul.credentials_path.clone(),
         node.id.clone(),
@@ -690,6 +696,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cfg.sensors.rid_ble.clone(),
         ble_inventory,
         Arc::clone(&liveness.frames),
+        g2_records.clone(),
     )
     .start(gps_ctx);
     let ble_keeper = if cfg.sensors.rid_ble.enabled {
@@ -756,6 +763,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         observation_store,
         cfg.capture.savefile.clone(),
         substrate_audit_tx,
+        g2_records.clone(),
     );
     tokio::pin!(capture_future);
 
@@ -812,6 +820,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cleanup_stage = "scheduler grace";
         tokio::task::yield_now().await;
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // Last, so that it covers what the receive loops handed over while stopping.
+        if let Some(tap) = g2_records {
+            cleanup_stage = "g2 records";
+            let limit = std::time::Duration::from_secs(1);
+            let _ = tokio::task::spawn_blocking(move || tap.finish(limit)).await;
+        }
     })
     .await
     {

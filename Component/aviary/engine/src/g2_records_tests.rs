@@ -83,8 +83,13 @@ fn monitor(flags: u8, frame: &[u8]) -> Vec<u8> {
     p
 }
 
+/// One packet through the step the capture loop runs, with the recorder on.
 fn offer(data: &[u8], tap: &Tap) {
-    with_packet(data, SystemTime::now(), |p| tap.wifi(p, None));
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let mut pipeline = pipeline(tx, 60_000);
+    assert!(with_packet(data, SystemTime::now(), |p| {
+        capture::receive(p, Some(tap), None, &mut pipeline)
+    }));
 }
 
 fn with_packet<R>(data: &[u8], at: SystemTime, f: impl FnOnce(&pcap::Packet<'_>) -> R) -> R {
@@ -409,31 +414,37 @@ fn sensor(tap: Option<Tap>) -> RidBle {
     )
 }
 
+/// The rest of the engine's receive path, as main builds it.
+fn pipeline(
+    tx: tokio::sync::mpsc::Sender<cybrrd_rid_protocol::models::NormalizedTelemetry>,
+    dedup_window_ms: u64,
+) -> PostParse {
+    let context = ForwardContext {
+        tx,
+        node: Node {
+            id: "test-node".into(),
+            location: NodeLocation {
+                lat: 1.0,
+                lon: 2.0,
+                alt_m: 3.0,
+                position_source: None,
+            },
+            version: "test".into(),
+        },
+        counters: DropCounters::new(),
+        hunter: None,
+        lock_on_duration_ms: 0,
+        gps: Arc::new(arc_swap::ArcSwap::from_pointee(None)),
+        observation_store: None,
+    };
+    PostParse::new(context, dedup_window_ms)
+}
+
 /// What the engine hands on for sending, from every vector and every kind of unusual packet, over
 /// both radios. Only the moment of sending is left out.
 fn published(tap: Option<&Tap>, dedup_window_ms: u64) -> Vec<String> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
-    let pipeline = |tx| {
-        let context = ForwardContext {
-            tx,
-            node: Node {
-                id: "test-node".into(),
-                location: NodeLocation {
-                    lat: 1.0,
-                    lon: 2.0,
-                    alt_m: 3.0,
-                    position_source: None,
-                },
-                version: "test".into(),
-            },
-            counters: DropCounters::new(),
-            hunter: None,
-            lock_on_duration_ms: 0,
-            gps: Arc::new(arc_swap::ArcSwap::from_pointee(None)),
-            observation_store: None,
-        };
-        PostParse::new(context, dedup_window_ms)
-    };
+    let pipeline = |tx| pipeline(tx, dedup_window_ms);
     let (mut wifi, mut bluetooth) = (pipeline(tx.clone()), pipeline(tx));
     let sensor = sensor(tap.cloned());
     let mut decoder = cybrrd_rid_protocol::ble::BleDecoder::default();
@@ -839,6 +850,8 @@ fn recordings_replayed() {
             };
             let tap = start(cfg, "replay", Arc::new(TimeTrust::new())).unwrap();
             let sensor = sensor(Some(tap.clone()));
+            let (tx, _rx) = tokio::sync::mpsc::channel(1);
+            let mut pipeline = pipeline(tx, 1000);
             let (mut packets, mut events) = (0, 0);
             // Far faster than any radio, so let the writer catch up before the queue can fill.
             let pace = |n: u32| {
@@ -849,7 +862,7 @@ fn recordings_replayed() {
             for file in raw(unit.join("wifi")) {
                 let mut capture = pcap::Capture::from_file(file).unwrap();
                 while let Ok(packet) = capture.next_packet() {
-                    tap.wifi(&packet, None);
+                    assert!(capture::receive(&packet, Some(&tap), None, &mut pipeline));
                     packets += 1;
                     pace(packets);
                 }

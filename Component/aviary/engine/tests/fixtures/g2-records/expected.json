@@ -39,6 +39,7 @@
       {"name": "extended report, unlisted PHY", "today": 0, "records": 0, "counted": ["bt5_long_range", "unlisted_phy"]},
       {"name": "fragment without Remote ID", "today": 0, "records": 0, "counted": ["bt5_long_range", "no_signature"]},
       {"name": "two reports, the second cut", "today": "error", "records": 1, "counted": ["bt5_long_range", "malformed_report"]},
+      {"name": "fewer reports than the event says", "today": "error", "records": 1, "counted": ["bt5_long_range", "no_signature"]},
       {"name": "event length wrong", "today": "error", "records": 0, "counted": ["bt5_long_range", "malformed_report"]},
       {"name": "bytes after the last report", "today": "error", "records": 1, "counted": ["bt5_long_range", "malformed_report"]},
       {"name": "another event", "today": 0, "records": 0}

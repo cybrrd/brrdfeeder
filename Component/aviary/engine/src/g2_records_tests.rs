@@ -360,6 +360,11 @@ fn a_bluetooth_report_is_recorded_or_counted() {
             e[2] -= 1;
             e
         }
+        "fewer reports than the event says" => {
+            let mut e = one(coded(0));
+            e[4] = 2;
+            e
+        }
         "event length wrong" => {
             let mut e = one(coded(0));
             e[2] -= 1;
@@ -376,7 +381,7 @@ fn a_bluetooth_report_is_recorded_or_counted() {
     };
     let expected = expected();
     let cases = expected["bluetooth"]["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 18);
+    assert_eq!(cases.len(), 19);
     for case in cases {
         let name = case["name"].as_str().unwrap();
         let dir = Dir::new("ble-case");
@@ -651,6 +656,23 @@ fn a_full_queue_is_counted_and_never_waited_for() {
             lost("wifi_nan", 2)
         ]
     );
+}
+
+#[test]
+fn lost_frames_are_reported_while_running() {
+    let dir = Dir::new("interval");
+    let (tap, mut writer) = prepare(dir.config(), "test-node", Arc::new(TimeTrust::new()), 8);
+    writer.report_every = Duration::from_millis(50);
+    std::thread::spawn(move || writer.run());
+    offer(&monitor(0x50, &data(&vector("bcn-ordinary")[0])), &tap);
+    // Nothing asks for the report.
+    let limit = Instant::now() + Duration::from_secs(20);
+    while !dir.0.exists() || dir.lines().is_empty() {
+        assert!(Instant::now() < limit, "no drop report");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let bad = ("wifi_beacon".to_owned(), "bad_fcs".to_owned(), 1);
+    assert_eq!(counts(&dir.lines()), [bad]);
 }
 
 #[test]

@@ -91,6 +91,7 @@ fn prepare(cfg: G2RecordsYaml, node: &str, trust: Arc<TimeTrust>, size: usize) -
         items,
         recorder: Recorder::new(node, env!("CARGO_PKG_VERSION"), random),
         files: Files::new(cfg),
+        report_every: REPORT_EVERY,
         shared: Arc::clone(&shared),
         since: SystemTime::now(),
         report: None,
@@ -195,6 +196,7 @@ struct Writer {
     items: Receiver<Item>,
     recorder: Recorder,
     files: Files,
+    report_every: Duration,
     shared: Arc<Shared>,
     /// Start of the interval the next drop report covers.
     since: SystemTime,
@@ -207,7 +209,7 @@ impl Writer {
     fn run(mut self) {
         let (mut synced, mut reported) = (Instant::now(), Instant::now());
         loop {
-            match self.items.recv_timeout(SYNC_EVERY) {
+            match self.items.recv_timeout(SYNC_EVERY.min(self.report_every)) {
                 Ok(Item::Finish(done)) => {
                     self.write_report();
                     self.files.sync();
@@ -217,7 +219,7 @@ impl Writer {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
-            if reported.elapsed() >= REPORT_EVERY {
+            if reported.elapsed() >= self.report_every {
                 reported = Instant::now();
                 self.write_report();
             }

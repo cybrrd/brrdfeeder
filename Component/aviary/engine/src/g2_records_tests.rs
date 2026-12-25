@@ -894,3 +894,136 @@ fn recordings_replayed() {
         }
     }
 }
+
+/// A full nine-message pack, as Bluetooth 5 carries it: longer than any one report can hold.
+fn full_pack() -> Vec<u8> {
+    let short = data(&vector("bt5-ordinary")[0]);
+    let mut ad = vec![233, 0x16, 0xFA, 0xFF, 0x0D, 7, 0xF2, 25, 9];
+    for _ in 0..9 {
+        ad.extend(&short[9..34]);
+    }
+    assert_eq!(ad.len(), 234);
+    ad
+}
+
+fn piece(sender: &str, status: u16, rssi: i8, bytes: &[u8]) -> Vec<u8> {
+    let mut r = extended(status << 5, (3, 3), rssi, bytes);
+    match sender {
+        "a" => {}
+        "a2" => r[11] = 6,
+        "b" => r[3] ^= 1,
+        other => panic!("{other}"),
+    }
+    r
+}
+
+#[test]
+fn pieces_of_one_advertisement_are_joined() {
+    let expected = expected();
+    let pack = full_pack();
+    let cases = expected["split"]["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 8);
+    let n = |v: &Value| v.as_u64().unwrap();
+    for case in cases {
+        let dir = Dir::new("split");
+        let (tap, mut writer) = prepare(dir.config(), "test-node", Arc::new(TimeTrust::new()), 8);
+        let second = Duration::from_secs(1);
+        for (i, p) in case["pieces"].as_array().unwrap().iter().enumerate() {
+            let bytes = &pack[n(&p[2]) as usize..n(&p[3]) as usize];
+            let report = piece(
+                p[0].as_str().unwrap(),
+                n(&p[1]) as u16,
+                -70 - i as i8,
+                bytes,
+            );
+            let at = second + Duration::from_millis(n(&p[4]));
+            writer.write_item(Item::Bluetooth {
+                event: event(0x0D, &[report]),
+                reception: tap.reception(UNIX_EPOCH + at, at),
+            });
+        }
+        writer.write_unfinished();
+        writer.write_report();
+        let (records, reports): (Vec<_>, Vec<_>) = dir
+            .lines()
+            .into_iter()
+            .partition(|l| l.get("identity").is_some());
+        let want = case["records"].as_array().unwrap();
+        assert_eq!(records.len(), want.len(), "{case}");
+        for (got, want) in records.iter().zip(want) {
+            let bytes = &pack[n(&want[0]) as usize..n(&want[1]) as usize];
+            let reception = &got["reception"];
+            assert_eq!(reception["raw_frame_hex"], hex::encode(bytes), "{case}");
+            let at = second + Duration::from_millis(n(&want[3]));
+            assert_eq!(reception["monotonic_ns"], at.as_nanos() as u64, "{case}");
+            // Each piece had its own signal strength; the first of this advertisement counts.
+            let first = case["pieces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|p| p[4] == want[3]);
+            assert_eq!(reception["rssi_dbm"], -70 - first.unwrap() as i64, "{case}");
+            assert_eq!(got["bt5"]["advertising_type"], n(&want[2]) << 5, "{case}");
+            if !want[4].is_null() {
+                let messages = got["pack"]["messages"].as_array().unwrap();
+                assert_eq!(json!(messages.len()), want[4], "{case}");
+            }
+        }
+        let counted: u64 = counts(&reports).iter().map(|c| c.2).sum();
+        assert_eq!(counted, n(&case["counted"]), "{case}");
+        // A leftover end has no Remote ID header, and its first byte promises more than is there.
+        for (transport, reason, _) in counts(&reports) {
+            let got = (transport.as_str(), reason.as_str());
+            assert_eq!(got, ("bt5_long_range", "truncated"), "{case}");
+        }
+    }
+}
+
+#[test]
+fn unfinished_advertisements_are_bounded_and_none_is_lost() {
+    let dir = Dir::new("bounded");
+    let (tap, mut writer) = prepare(dir.config(), "test-node", Arc::new(TimeTrust::new()), 8);
+    let pack = full_pack();
+    let mut offer = |sender: u8, bytes: &[u8]| {
+        let mut report = piece("a", 1, -70, bytes);
+        report[3] = sender;
+        writer.write_item(Item::Bluetooth {
+            event: event(0x0D, &[report]),
+            reception: tap.reception(UNIX_EPOCH, Duration::ZERO),
+        });
+    };
+    // One sender more than are kept: the oldest is written then, not dropped.
+    for sender in 0..=64 {
+        offer(sender, &pack[..200]);
+    }
+    assert_eq!(dir.lines().len(), 1);
+    // And one that never ends is written once it is longer than an advertisement can be.
+    for _ in 0..7 {
+        offer(64, &[0; 205]);
+    }
+    assert_eq!(dir.lines().len(), 1);
+    offer(64, &[0; 205]);
+    assert_eq!(dir.lines().len(), 2);
+    let raw = dir.lines()[1]["reception"]["raw_frame_hex"].clone();
+    assert_eq!(raw.as_str().unwrap().len(), 2 * (200 + 7 * 205));
+    writer.write_unfinished();
+    assert_eq!(dir.lines().len(), 65);
+}
+
+#[test]
+fn todays_signal_strength_is_that_of_the_frame() {
+    // As a two-antenna radio reports it: -61 for the frame, then -70 on antenna 0 and -64 on 1.
+    let mut raw = vec![0, 0, 21, 0];
+    for present in [0xA000_0020_u32, 0xA000_0820, 0x0000_0820] {
+        raw.extend(present.to_le_bytes());
+    }
+    raw.extend([-61i8 as u8, -70i8 as u8, 0, -64i8 as u8, 1]);
+    raw.extend(data(&vector("bcn-ordinary")[0]));
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let mut pipeline = pipeline(tx, 0);
+    assert!(with_packet(&raw, SystemTime::now(), |p| {
+        capture::receive(p, None, None, &mut pipeline)
+    }));
+    let sent = serde_json::to_value(rx.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["signal_rssi_dbm"], -61);
+}

@@ -78,6 +78,18 @@ pub fn wifi_transport(packet: &[u8]) -> Option<Transport> {
     }
 }
 
+/// The signal strength of the frame in dBm. A radio with several antennas reports the frame's first,
+/// then each antenna's; the `Radiotap` summary keeps the last.
+pub fn signal_dbm(radiotap_header: &[u8]) -> Option<i32> {
+    radiotap::RadiotapIterator::from_bytes(radiotap_header)
+        .ok()?
+        .into_iter()
+        .find_map(|field| match field {
+            Ok((radiotap::field::Kind::AntennaSignal, &[dbm])) => Some(i32::from(dbm as i8)),
+            _ => None,
+        })
+}
+
 /// Split a monitor-mode packet into the 802.11 frame, without check sequence, and add what its
 /// radiotap header reports to `reception`. `configured` is the channel the radio was set to, used
 /// only when the header names none. An error is the reason no frame can be read.
@@ -92,15 +104,7 @@ pub fn wifi<'a>(
         _ => return Err(BAD_HEADER),
     };
     let (header, mut frame) = packet.split_at_checked(length).ok_or(BAD_HEADER)?;
-    // A radio with several antennas reports the frame's signal strength first, then each antenna's.
-    // The summary below keeps the last.
-    let signal = radiotap::RadiotapIterator::from_bytes(header)
-        .map_err(|_| BAD_HEADER)?
-        .into_iter()
-        .find_map(|field| match field {
-            Ok((radiotap::field::Kind::AntennaSignal, &[dbm])) => Some(i32::from(dbm as i8)),
-            _ => None,
-        });
+    let signal = signal_dbm(header);
     let header = radiotap::Radiotap::from_bytes(header).map_err(|_| BAD_HEADER)?;
     if let Some(flags) = header.flags {
         if flags.bad_fcs {
@@ -209,12 +213,22 @@ pub enum Report<'a> {
         data: &'a [u8],
         controller: Controller,
         rssi_dbm: Option<i32>,
+        /// The controller splits long advertisements. `None` where it cannot.
+        piece: Option<Piece>,
     },
     /// Not readable as one whole advertisement, and why.
     Unusable {
         transport: Transport,
         reason: &'static str,
     },
+}
+
+/// Which advertisement a report belongs to, and whether it ends it.
+#[derive(Clone, Copy)]
+pub struct Piece {
+    /// The report header up to the set ID, without the data status: the same in every piece.
+    set: [u8; 12],
+    last: bool,
 }
 
 /// The transport of a controller event with advertising reports, from the first of them. `None` for
@@ -228,8 +242,8 @@ pub fn event_transport(event: &[u8]) -> Option<Transport> {
     }
 }
 
-/// Every advertising report in one controller event, whatever its kind. Nothing is put together from
-/// parts: a report the controller split or cut is `Unusable`.
+/// Every advertising report in one controller event, whatever its kind. [`Joiner`] puts the pieces of
+/// one advertisement together.
 pub fn reports(event: &[u8]) -> Vec<Report<'_>> {
     let Some(transport) = event_transport(event) else {
         return Vec::new();
@@ -269,6 +283,7 @@ fn legacy(bytes: &[u8]) -> Option<(Report<'_>, &[u8])> {
         data,
         controller: legacy_report(header.first_chunk()?),
         rssi_dbm: known(*rssi).map(i32::from),
+        piece: None,
     };
     Some((report, rest))
 }
@@ -281,16 +296,24 @@ fn extended(bytes: &[u8]) -> Option<(Report<'_>, &[u8])> {
     } else {
         Transport::Bluetooth5
     };
-    let report = match (header[0] >> 5 & 3, extended_report(header)) {
-        (0, Some((controller, rssi_dbm))) => Report::Whole {
-            data,
-            controller,
-            rssi_dbm,
-        },
-        (0, None) => unusable(transport, "unlisted_phy", data),
-        (1, _) => unusable(transport, "fragmented_report", data),
-        (2, _) => unusable(transport, "truncated_report", data),
-        _ => unusable(transport, "malformed_report", data),
+    // Data status: 0 complete, 1 more to come, 2 cut by the controller, 3 reserved.
+    let status = header[0] >> 5 & 3;
+    let report = match extended_report(header) {
+        _ if status == 3 => unusable(transport, "malformed_report", data),
+        Some((controller, rssi_dbm)) => {
+            let mut set = *header.first_chunk()?;
+            set[0] &= !0x60;
+            Report::Whole {
+                data,
+                controller,
+                rssi_dbm,
+                piece: Some(Piece {
+                    set,
+                    last: status != 1,
+                }),
+            }
+        }
+        None => unusable(transport, "unlisted_phy", data),
     };
     Some((report, rest))
 }
@@ -301,6 +324,86 @@ fn unusable<'a>(transport: Transport, reason: &'static str, bytes: &[u8]) -> Rep
     Report::Unusable {
         transport,
         reason: if marked { reason } else { "no_signature" },
+    }
+}
+
+/// One advertisement, as far as its pieces have come. The controller's report is the latest piece's, so
+/// its data status says whether the rest came; the time and signal strength are the first piece's.
+pub struct Advertisement {
+    pub data: Vec<u8>,
+    pub controller: Controller,
+    pub reception: Reception,
+}
+
+/// The pieces of one advertisement follow each other within milliseconds.
+const JOIN_LIMIT: Duration = Duration::from_millis(500);
+/// The most data one advertisement can have, by the Bluetooth rules.
+const JOIN_BYTES: usize = 1650;
+const JOIN_SETS: usize = 64;
+
+/// Puts together the advertisements that the controller split. One whose rest never came is handed on
+/// with what there is.
+#[derive(Default)]
+pub struct Joiner {
+    /// Oldest first.
+    open: Vec<([u8; 12], Advertisement)>,
+}
+
+impl Joiner {
+    /// Take one report, and hand on every advertisement that is now done.
+    pub fn add(
+        &mut self,
+        piece: Option<Piece>,
+        data: &[u8],
+        controller: Controller,
+        reception: Reception,
+    ) -> Vec<Advertisement> {
+        let mut done = self.expired(reception.monotonic_ns);
+        let new = Advertisement {
+            data: data.to_vec(),
+            controller,
+            reception,
+        };
+        let Some(Piece { set, last }) = piece else {
+            done.push(new);
+            return done;
+        };
+        let advertisement = match self.open.iter().position(|(s, _)| *s == set) {
+            None => new,
+            Some(at) => {
+                let (_, mut earlier) = self.open.remove(at);
+                // A piece that opens with the Remote ID header is the start of another advertisement.
+                let another = data.get(1..5) == Some(&[0x16, 0xFA, 0xFF, 0x0D]);
+                if another || earlier.data.len() + data.len() > JOIN_BYTES {
+                    done.push(earlier);
+                    new
+                } else {
+                    earlier.data.extend_from_slice(data);
+                    earlier.controller = controller;
+                    earlier
+                }
+            }
+        };
+        if last {
+            done.push(advertisement);
+        } else {
+            if self.open.len() == JOIN_SETS {
+                done.push(self.open.remove(0).1);
+            }
+            self.open.push((set, advertisement));
+        }
+        done
+    }
+
+    /// Those that have waited too long at this monotonic time.
+    pub fn expired(&mut self, monotonic_ns: u64) -> Vec<Advertisement> {
+        let limit = JOIN_LIMIT.as_nanos() as u64;
+        self.open
+            .extract_if(.., |(_, a)| {
+                monotonic_ns.saturating_sub(a.reception.monotonic_ns) > limit
+            })
+            .map(|(_, a)| a)
+            .collect()
     }
 }
 

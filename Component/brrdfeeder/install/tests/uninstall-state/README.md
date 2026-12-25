@@ -145,6 +145,9 @@ projected path. Rotation removes only names of that form. The validator, the
 dispatch, the container fixtures and two rule mutations cover it. The other new
 expressions are messages, configuration checks and fixed reason names.
 
+Joining split Bluetooth reports adds slices, lengths and lists in memory to those
+two files. No file is opened or named, and the projected path set is identical.
+
 ## Helper 5 qualification tools (0.9.1 candidate)
 
 The helper target/diagnostic changes alter string expressions but introduce no

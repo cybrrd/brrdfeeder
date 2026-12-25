@@ -85,5 +85,13 @@
   "losses": {
     "queue_full": "A frame offered while the queue is full is counted and never waited for.",
     "write_failed": "A frame whose records could not be written is counted once, and the count is written when writing works again."
-  }
+  },
+ "lost_unseen": {
+  "note": "Frames the operating system dropped before the engine could read them. What they were is not known, so they are counted by radio and never by transport. The system gives a running 32-bit total for each open receiver; a report gives the increase.",
+  "readings": [0, 0, 3, 3, 4294967295, 2],
+  "increase": [0, 0, 3, 0, 4294967292, 3],
+  "report": {"wifi": 7, "bluetooth": 2},
+  "without_loss": "A report without such a loss has no lost_unseen, and a loss alone is enough for a report.",
+  "join_limit": "Pieces of exactly 1650 bytes together are one advertisement; one byte more is not."
+ }
 }

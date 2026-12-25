@@ -12,7 +12,7 @@ review against the four-tree inventory and executable uninstall fixtures.
 The census includes readers and external writers where a dynamic expression
 cannot be resolved statically. It deliberately fails on such changes rather
 than guessing they are outside scope. Configuration coverage is the installed
-defaults plus S/status.json and S/capture; arbitrary configured paths are not
+defaults plus S/status.json, S/capture and S/g2; arbitrary configured paths are not
 authorized deletion roots. See README.md for the source-model limits.
 """
 import argparse
@@ -336,6 +336,8 @@ def destinations(extracted):
                     output.add(active.parent/RENEW)
         if source.endswith('/forensic.rs') and '"capture-{slot:02}.pcap"' in joined:
             output.update(s/'capture'/f'capture-{n:02}.pcap' for n in range(16))
+        if source.endswith('/g2_records.rs') and '"g2-{number:020}.jsonl"' in joined:
+            output.add(s/'g2'/f'g2-{1:020}.jsonl')
         if source.endswith('/status.rs') and '".tmp.{}.{}"' in joined:
             for parent in (s,t):
                 output.update((parent/'status.json',parent/'status.json.tmp.101.0'))

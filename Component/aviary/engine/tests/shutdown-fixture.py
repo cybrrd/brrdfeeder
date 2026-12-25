@@ -35,6 +35,10 @@ struct Status(bool);
 impl Status { async fn shutdown(self) -> std::io::Result<()> {
     if self.0 { std::future::pending::<()>().await; } Ok(())
 } }
+struct Tap(bool);
+impl Tap { fn finish(&self, _limit: std::time::Duration) {
+    if self.0 { loop { std::thread::park(); } }
+} }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stage = std::env::var("STALL").unwrap_or_default();
@@ -45,6 +49,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let heartbeat_task = tokio::spawn(std::future::pending::<()>());
     let upward_task = if stage == "upward" { Some(tokio::spawn(std::future::pending::<()>())) } else { None };
     let status_cleanup = Some(Status(stage == "status"));
+    let g2_records = Some(Tap(stage == "g2 records"));
     let ble_keeper = if stage == "ble" { Some(tokio::spawn(std::future::pending::<()>())) } else { None };
 '''
 with tempfile.TemporaryDirectory(prefix='brrd-shutdown-') as folder:
@@ -56,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix='brrd-shutdown-') as folder:
     binary=root/'target/debug/shutdown-fixture'
     errors=[]
     for stage,sig,want in [('upward',signal.SIGTERM,0),('status',signal.SIGTERM,0),
-                           ('ble',signal.SIGTERM,0),('upward',signal.SIGINT,0),
+                           ('ble',signal.SIGTERM,0),('g2 records',signal.SIGTERM,0),('upward',signal.SIGINT,0),
                            ('clean',signal.SIGTERM,0),('crash',None,1)]:
         proc=subprocess.Popen([str(binary)],env=dict(env,STALL=stage),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         assert proc.stdout.readline().strip()=='READY'
@@ -68,7 +73,7 @@ with tempfile.TemporaryDirectory(prefix='brrd-shutdown-') as folder:
         elapsed=time.monotonic()-started
         print(f'{stage} signal={sig} exit={proc.returncode} expected={want} elapsed={elapsed:.3f}s\n{err}',flush=True)
         if proc.returncode!=want: errors.append(stage)
-        if stage in ('upward','status','ble'): assert 4.8 <= elapsed < 7
+        if stage in ('upward','status','ble','g2 records'): assert 4.8 <= elapsed < 7
     if args.systemd:
         unit=f'codex0824-shutdown-{os.getpid()}.service'
         try:

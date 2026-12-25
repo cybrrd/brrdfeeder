@@ -2,12 +2,12 @@
 // SPDX-FileCopyrightText: 2026 Macawi LLC
 //! What the receive paths can tell a G2 record about one frame, as reported and never filled in.
 //!
-//! Nothing here is sent. The capture loops do not call it yet: moving to G2 output is a separate
-//! decision. See `cybrrd_rid_protocol::record`.
+//! Used only by [`crate::g2_records`], which writes to local files. Nothing here is sent. See
+//! `cybrrd_rid_protocol::record`.
 
 use crate::clock_discipline::TimeTrust;
 use cybrrd_rid_protocol::observation::{AddressType, Controller, EventType, Phy};
-use cybrrd_rid_protocol::record::{Channel, ChannelSource, ClockTrust, Reception};
+use cybrrd_rid_protocol::record::{Channel, ChannelSource, ClockTrust, Reception, Transport};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Does the kernel say a time service keeps the clock synchronised? `None` when it does not answer.
@@ -58,6 +58,26 @@ pub fn reception(
     }
 }
 
+/// The transport of a monitor-mode packet, or `None` when it is a frame that cannot carry Remote ID.
+pub fn wifi_transport(packet: &[u8]) -> Option<Transport> {
+    let header = match packet {
+        [_, _, low, high, ..] => usize::from(u16::from_le_bytes([*low, *high])),
+        _ => return None,
+    };
+    if let Some(frame) = packet.get(header..) {
+        return Transport::of_wifi(frame);
+    }
+    // No telling where the frame starts, so only a Remote ID signature can show there is one.
+    let holds = |signature: &[u8]| packet.windows(signature.len()).any(|w| w == signature);
+    if holds(&[0xFA, 0x0B, 0xBC, 0x0D]) {
+        Some(Transport::Beacon)
+    } else if holds(&[0x88, 0x69, 0x19, 0x9D, 0x92, 0x09]) {
+        Some(Transport::Nan)
+    } else {
+        None
+    }
+}
+
 /// Split a monitor-mode packet into the 802.11 frame, without check sequence, and add what its
 /// radiotap header reports to `reception`. `configured` is the channel the radio was set to, used
 /// only when the header names none. An error is the reason no frame can be read.
@@ -72,6 +92,15 @@ pub fn wifi<'a>(
         _ => return Err(BAD_HEADER),
     };
     let (header, mut frame) = packet.split_at_checked(length).ok_or(BAD_HEADER)?;
+    // A radio with several antennas reports the frame's signal strength first, then each antenna's.
+    // The summary below keeps the last.
+    let signal = radiotap::RadiotapIterator::from_bytes(header)
+        .map_err(|_| BAD_HEADER)?
+        .into_iter()
+        .find_map(|field| match field {
+            Ok((radiotap::field::Kind::AntennaSignal, &[dbm])) => Some(i32::from(dbm as i8)),
+            _ => None,
+        });
     let header = radiotap::Radiotap::from_bytes(header).map_err(|_| BAD_HEADER)?;
     if let Some(flags) = header.flags {
         if flags.bad_fcs {
@@ -85,7 +114,7 @@ pub fn wifi<'a>(
                 .ok_or("truncated")?;
         }
     }
-    reception.rssi_dbm = header.antenna_signal.map(|s| i32::from(s.value));
+    reception.rssi_dbm = signal;
     // Halves of a megabit, so the product is exact.
     reception.data_rate_kbps = header
         .rate
@@ -171,6 +200,107 @@ pub fn legacy_report(h: &[u8; 8]) -> Controller {
         set_id: None,
         secondary_length: None,
         tx_power_dbm: None,
+    }
+}
+
+/// One advertising report of a controller event.
+pub enum Report<'a> {
+    Whole {
+        data: &'a [u8],
+        controller: Controller,
+        rssi_dbm: Option<i32>,
+    },
+    /// Not readable as one whole advertisement, and why.
+    Unusable {
+        transport: Transport,
+        reason: &'static str,
+    },
+}
+
+/// The transport of a controller event with advertising reports, from the first of them. `None` for
+/// any other event.
+pub fn event_transport(event: &[u8]) -> Option<Transport> {
+    match event {
+        [4, 0x3E, _, 0x02, ..] => Some(Transport::Bluetooth4),
+        [4, 0x3E, _, 0x0D, _, flags, ..] if flags & 0x10 != 0 => Some(Transport::Bluetooth4),
+        [4, 0x3E, _, 0x0D, ..] => Some(Transport::Bluetooth5),
+        _ => None,
+    }
+}
+
+/// Every advertising report in one controller event, whatever its kind. Nothing is put together from
+/// parts: a report the controller split or cut is `Unusable`.
+pub fn reports(event: &[u8]) -> Vec<Report<'_>> {
+    let Some(transport) = event_transport(event) else {
+        return Vec::new();
+    };
+    let [_, _, length, kind, count, rest @ ..] = event else {
+        return vec![unusable(transport, "malformed_report", event)];
+    };
+    if usize::from(*length) + 3 != event.len() {
+        return vec![unusable(transport, "malformed_report", event)];
+    }
+    let mut out = Vec::new();
+    let mut rest = rest;
+    for _ in 0..*count {
+        let read = if *kind == 2 {
+            legacy(rest)
+        } else {
+            extended(rest)
+        };
+        let Some((report, after)) = read else {
+            break;
+        };
+        out.push(report);
+        rest = after;
+    }
+    // A report that runs past the end, or bytes after the last.
+    if out.len() < usize::from(*count) || !rest.is_empty() {
+        out.push(unusable(transport, "malformed_report", rest));
+    }
+    out
+}
+
+fn legacy(bytes: &[u8]) -> Option<(Report<'_>, &[u8])> {
+    let (header, rest) = bytes.split_first_chunk::<9>()?;
+    let (data, rest) = rest.split_at_checked(usize::from(header[8]))?;
+    let (rssi, rest) = rest.split_first()?;
+    let report = Report::Whole {
+        data,
+        controller: legacy_report(header.first_chunk()?),
+        rssi_dbm: known(*rssi).map(i32::from),
+    };
+    Some((report, rest))
+}
+
+fn extended(bytes: &[u8]) -> Option<(Report<'_>, &[u8])> {
+    let (header, rest) = bytes.split_first_chunk::<24>()?;
+    let (data, rest) = rest.split_at_checked(usize::from(header[23]))?;
+    let transport = if header[0] & 0x10 != 0 {
+        Transport::Bluetooth4
+    } else {
+        Transport::Bluetooth5
+    };
+    let report = match (header[0] >> 5 & 3, extended_report(header)) {
+        (0, Some((controller, rssi_dbm))) => Report::Whole {
+            data,
+            controller,
+            rssi_dbm,
+        },
+        (0, None) => unusable(transport, "unlisted_phy", data),
+        (1, _) => unusable(transport, "fragmented_report", data),
+        (2, _) => unusable(transport, "truncated_report", data),
+        _ => unusable(transport, "malformed_report", data),
+    };
+    Some((report, rest))
+}
+
+/// `reason` when the bytes show Remote ID. Without its signature they are like any other advertisement.
+fn unusable<'a>(transport: Transport, reason: &'static str, bytes: &[u8]) -> Report<'a> {
+    let marked = bytes.windows(3).any(|w| w == [0x16, 0xFA, 0xFF]);
+    Report::Unusable {
+        transport,
+        reason: if marked { reason } else { "no_signature" },
     }
 }
 
@@ -272,6 +402,20 @@ mod tests {
         assert_eq!(wifi(&blank, None, clocks()).unwrap().1.channel, None);
         let r = wifi(&blank, Some(6), clocks()).unwrap().1;
         assert_eq!(r.channel.unwrap().source, ChannelSource::Configured);
+    }
+
+    #[test]
+    fn signal_strength_is_that_of_the_frame_not_of_one_antenna() {
+        // As a two-antenna radio reports it: -61 for the frame, then -70 on antenna 0 and -64 on 1.
+        let mut raw = vec![0, 0, 21, 0];
+        for present in [0xA000_0020_u32, 0xA000_0820, 0x0000_0820] {
+            raw.extend(present.to_le_bytes());
+        }
+        raw.extend([-61i8 as u8, -70i8 as u8, 0, -64i8 as u8, 1]);
+        let frame = vector("bcn-ordinary");
+        raw.extend_from_slice(&frame);
+        let (read, r) = wifi(&raw, None, clocks()).unwrap();
+        assert_eq!((read, r.rssi_dbm), (&frame[..], Some(-61)));
     }
 
     #[test]

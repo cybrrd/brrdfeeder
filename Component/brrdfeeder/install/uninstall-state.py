@@ -133,6 +133,12 @@ def validate(path, uid, gid):
                     or segment is not None and int(child.name[:20]) <= 0xffffffffffffffff,
                     'unknown outage spool artifact', child)
             owned_file(child, uid, gid, (0o600,))
+    elif path == STATE / 'g2':
+        # No configuration needed: turning the setting off leaves its files behind.
+        owned_directory(path, uid, gid, (0o700,))
+        for child in path.iterdir():
+            require(re.fullmatch(r'g2-[0-9]{20}\.jsonl', child.name), 'unknown G2 record file', child)
+            owned_file(child, uid, gid, (0o600,))
     elif path == STATE / 'capture':
         require(configured('capture'), 'capture savefile is not configured here', path)
         # create_dir_all inherits the normal service umask; sensor files remain

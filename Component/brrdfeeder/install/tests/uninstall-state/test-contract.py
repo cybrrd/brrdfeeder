@@ -50,6 +50,7 @@ class Contract(unittest.TestCase):
                   '/var/lib/brrdfeeder/engine_policy_outcome.json','/var/lib/brrdfeeder-updater/engine-policy-budget.json','/var/lib/brrdfeeder/outage/00000000000000000001.seg','/var/lib/brrdfeeder/outage/gaps.slots','/var/lib/brrdfeeder/release_attempt.json','/var/lib/brrdfeeder-updater/attempt.json',
                   '/var/lib/brrdfeeder/credentials/brrdfeeder.creds','/var/lib/brrdfeeder/credentials/previous.creds',
                   '/var/lib/brrdfeeder/credentials/.renew.lock','/var/lib/brrdfeeder/capture/capture-15.pcap',
+                  '/var/lib/brrdfeeder/g2/g2-00000000000000000001.jsonl',
                   '/var/lib/brrdfeeder/status.json','/var/lib/brrdfeeder/status.json.tmp.101.0',
                   '/var/lib/brrdfeeder-updater/.pending-123','/var/lib/brrdfeeder-updater/.host-recover-abcd_123',
                   '/etc/brrdfeeder/.host-recover-abcd_123','/etc/brrdfeeder/.update-123',

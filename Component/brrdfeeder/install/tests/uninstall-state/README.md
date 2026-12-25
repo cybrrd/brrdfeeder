@@ -32,7 +32,7 @@ is not a whole-program filesystem-effect proof. Reflection, new filesystem APIs,
 arbitrary computed strings and dynamic imports require
 extending the extractor; do not merely regenerate the census to dismiss its
 failure. Runtime configuration coverage is the installed defaults plus the
-documented optional S/status.json and S/capture placements. Other configured
+documented optional S/status.json, S/capture and S/g2 placements. Other configured
 destinations do not become deletion roots. No test claims to enumerate arbitrary
 operator-supplied paths.
 
@@ -48,7 +48,9 @@ New private files require root:root 0600, public attempt records root:root 0644,
 and renewal secrets the service UID/GID with 0700 directories and 0600 files.
 Renewal temporary keys must decode as NATS user public keys with valid CRCs.
 Optional capture directories accept the deployed 0700/0750/0755 modes and private
-0600 slots. Status and capture require matching configuration. Temporary names
+0600 slots. Status and capture require matching configuration. The optional S/g2
+directory must be 0700 with private 0600 numbered files; it needs no matching
+configuration, since turning the setting off leaves its files behind. Temporary names
 follow their writers' generated formats; arbitrary suffixes are rejected.
 
 The sole multi-link exception is a root-owned 0600 pending file and a valid
@@ -136,6 +138,12 @@ The clock check that followed asks the kernel, read-only, whether a time service
 keeps the clock synchronised (`adjtimex` with no change requested). Its new
 expressions are fixed trust and source names. It touches no file, and the
 projected path set is again identical.
+
+`engine/src/g2_records.rs` is a new writer, off by default. It creates one
+directory, S/g2, with files named `g2-<20 digits>.jsonl`, which are the one new
+projected path. Rotation removes only names of that form. The validator, the
+dispatch, the container fixtures and two rule mutations cover it. The other new
+expressions are messages, configuration checks and fixed reason names.
 
 ## Helper 5 qualification tools (0.9.1 candidate)
 

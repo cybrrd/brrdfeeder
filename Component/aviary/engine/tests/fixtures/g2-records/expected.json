@@ -1,0 +1,76 @@
+{
+  "registered_at": "2026-12-25",
+  "note": "What the running receivers must write to disk, committed before the code. Read by engine/src/g2_records.rs. Frames are the public transport vectors.",
+  "vectors": {
+    "note": "Every frame of every transport vector, wrapped as the radio delivers it, gives exactly this many records, in order.",
+    "wifi": {"bcn-ordinary": 1, "bcn-as-probe-response": 1, "bcn-ie-extra-byte": 1, "nan-ordinary": 1, "nan-control-0x11": 1, "nan-sync-beacon": 1},
+    "bluetooth": {"bt4-six-messages": 6, "bt4-location-first": 1, "bt4-carries-pack": 1, "bt4-undefined-type": 1, "bt4-extra-byte": 1, "bt5-ordinary": 1, "bt5-on-le-1m": 1}
+  },
+  "wifi": {
+    "note": "One packet each. record: gives a record. counted: [transport, reason] in the drop report. neither: not a frame that can carry Remote ID.",
+    "cases": [
+      {"name": "ordinary", "record": true},
+      {"name": "no signal strength, channel or rate in the header", "record": true},
+      {"name": "check sequence attached", "record": true},
+      {"name": "bad check sequence", "counted": ["wifi_beacon", "bad_fcs"]},
+      {"name": "check sequence cut", "counted": ["wifi_beacon", "truncated"]},
+      {"name": "header longer than the packet, beacon payload", "counted": ["wifi_beacon", "bad_radiotap_header"]},
+      {"name": "header longer than the packet, NAN payload", "counted": ["wifi_nan", "bad_radiotap_header"]},
+      {"name": "header longer than the packet, no Remote ID", "neither": true},
+      {"name": "beacon without Remote ID", "counted": ["wifi_beacon", "no_signature"]},
+      {"name": "data frame", "neither": true}
+    ]
+  },
+  "bluetooth": {
+    "note": "One controller event each. today: how many of its reports the older path hands on, which must not change. records and counted as above.",
+    "cases": [
+      {"name": "legacy report", "today": 1, "records": 1},
+      {"name": "legacy report, connectable", "today": 0, "records": 1},
+      {"name": "legacy report, no signal strength", "today": 0, "records": 1},
+      {"name": "legacy report without Remote ID", "today": 1, "records": 0, "counted": ["bt4_legacy", "no_signature"]},
+      {"name": "extended report", "today": 1, "records": 1},
+      {"name": "extended report, connectable", "today": 0, "records": 1},
+      {"name": "extended report, no signal strength", "today": 0, "records": 1},
+      {"name": "extended report, anonymous", "today": 0, "records": 1},
+      {"name": "extended report on LE 1M only", "today": 0, "records": 1},
+      {"name": "extended report, more data to come", "today": 0, "records": 0, "counted": ["bt5_long_range", "fragmented_report"]},
+      {"name": "extended report, cut by the controller", "today": 0, "records": 0, "counted": ["bt5_long_range", "truncated_report"]},
+      {"name": "extended report, reserved data status", "today": 0, "records": 0, "counted": ["bt5_long_range", "malformed_report"]},
+      {"name": "extended report, unlisted PHY", "today": 0, "records": 0, "counted": ["bt5_long_range", "unlisted_phy"]},
+      {"name": "fragment without Remote ID", "today": 0, "records": 0, "counted": ["bt5_long_range", "no_signature"]},
+      {"name": "two reports, the second cut", "today": "error", "records": 1, "counted": ["bt5_long_range", "malformed_report"]},
+      {"name": "fewer reports than the event says", "today": "error", "records": 1, "counted": ["bt5_long_range", "no_signature"]},
+      {"name": "event length wrong", "today": "error", "records": 0, "counted": ["bt5_long_range", "malformed_report"]},
+      {"name": "bytes after the last report", "today": "error", "records": 1, "counted": ["bt5_long_range", "malformed_report"]},
+      {"name": "another event", "today": 0, "records": 0}
+    ]
+  },
+  "time": {
+    "note": "stamp and now: seconds since 1970. monotonic: seconds since the recorder started, read with now. The kernel's stamp is used when it is at most 10 s old by the same clock; otherwise the clock stepped in between, or the stamp is from another clock.",
+    "cases": [
+      {"stamp": 1000.0, "now": 1000.1, "monotonic": 50.0, "at": 1000.0, "at_monotonic": 49.9},
+      {"stamp": 1000.0, "now": 1000.0, "monotonic": 50.0, "at": 1000.0, "at_monotonic": 50.0},
+      {"stamp": 1000.0, "now": 1010.0, "monotonic": 50.0, "at": 1000.0, "at_monotonic": 40.0},
+      {"stamp": 1000.0, "now": 1010.1, "monotonic": 50.0, "at": 1010.1, "at_monotonic": 50.0},
+      {"stamp": 1000.1, "now": 1000.0, "monotonic": 50.0, "at": 1000.0, "at_monotonic": 50.0},
+      {"stamp": 1000.0, "now": 1002.0, "monotonic": 1.0, "at": 1000.0, "at_monotonic": 0.0}
+    ]
+  },
+  "files": {
+    "names": ["g2-00000000000000000001.jsonl", "g2-00000000000000000002.jsonl"],
+    "mode": "0600",
+    "default": {"directory": "/var/lib/brrdfeeder/g2", "max_bytes": 33554432, "max_files": 8},
+    "refused": [
+      "directory: relative/path",
+      "max_bytes: 1048575",
+      "max_bytes: 268435457",
+      "max_files: 1",
+      "max_files: 17",
+      "unknown: 1"
+    ]
+  },
+  "losses": {
+    "queue_full": "A frame offered while the queue is full is counted and never waited for.",
+    "write_failed": "A frame whose records could not be written is counted once, and the count is written when writing works again."
+  }
+}

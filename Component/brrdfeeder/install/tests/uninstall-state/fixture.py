@@ -144,6 +144,8 @@ if name != 'find' or '-delete' in sys.argv:
             file(S/'status.json.tmp.102.1',0o644,UID,GID)
             directory(S/'capture',0o755,UID,GID)
             for slot in range(16): file(S/'capture'/f'capture-{slot:02}.pcap',0o600,UID,GID,'synthetic capture\n')
+            directory(S/'g2',0o700,UID,GID)
+            for number in (1,12): file(S/'g2'/f'g2-{number:020}.jsonl',0o600,UID,GID,'synthetic record\n')
         if crash:
             file(S/'.policy_state.json.tmp',0o644,UID,GID)
             file(S/'.update-123',0o644)

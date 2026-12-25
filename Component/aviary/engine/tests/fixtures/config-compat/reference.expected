@@ -21,6 +21,7 @@ EngineConfig {
         ),
         adapter_usb_id: None,
         savefile: None,
+        g2_records: None,
         hunter: HunterYaml {
             enabled: true,
             preset: None,

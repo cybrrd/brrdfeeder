@@ -13,7 +13,7 @@ use crate::g2_input::{
     Joiner, Report,
 };
 use crate::node_config::G2RecordsYaml;
-use cybrrd_rid_protocol::record::{Reception, Recorder, Transport};
+use cybrrd_rid_protocol::record::{Radio, Reception, Recorder, Transport};
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -38,6 +38,9 @@ const TRANSPORTS: [Transport; 4] = [
     Transport::Bluetooth5,
 ];
 
+/// Indexes `Shared::unseen`.
+const RADIOS: [Radio; 2] = [Radio::Wifi, Radio::Bluetooth];
+
 enum Item {
     Wifi {
         packet: Vec<u8>,
@@ -57,6 +60,18 @@ struct Shared {
     trust: Arc<TimeTrust>,
     /// Frames the full queue turned away.
     lost: [AtomicU64; 4],
+    /// Frames the operating system dropped before a receive loop could read them, on each of `RADIOS`.
+    unseen: [AtomicU64; 2],
+}
+
+/// Turns the system's running total for one open receiver into the increase since the last reading.
+#[derive(Default)]
+pub struct Total(u32);
+
+impl Total {
+    pub fn increase(&mut self, now: u32) -> u64 {
+        now.wrapping_sub(std::mem::replace(&mut self.0, now)).into()
+    }
 }
 
 /// The receive loops' end. Cloned into each.
@@ -87,6 +102,7 @@ fn prepare(cfg: G2RecordsYaml, node: &str, trust: Arc<TimeTrust>, size: usize) -
         start: Instant::now(),
         trust,
         lost: Default::default(),
+        unseen: Default::default(),
     });
     let writer = Writer {
         items,
@@ -160,6 +176,19 @@ impl Tap {
                 reception: self.reception(SystemTime::now(), self.shared.start.elapsed()),
             },
         );
+    }
+
+    /// Report frames the operating system dropped before the receive loop could read them.
+    pub fn unseen(&self, radio: Radio, count: u64) {
+        for (unseen, _) in self
+            .shared
+            .unseen
+            .iter()
+            .zip(RADIOS)
+            .filter(|(_, r)| *r == radio)
+        {
+            unseen.fetch_add(count, Ordering::Relaxed);
+        }
     }
 
     /// Write what is queued and a last drop report, waiting at most `limit`.
@@ -306,6 +335,10 @@ impl Writer {
             for _ in 0..lost.swap(0, Ordering::Relaxed) {
                 self.recorder.drop_frame(transport, "queue_full");
             }
+        }
+        for (unseen, radio) in self.shared.unseen.iter().zip(RADIOS) {
+            self.recorder
+                .lost_unseen(radio, unseen.swap(0, Ordering::Relaxed));
         }
         // One that could not be written is tried again first. The counts since then stay in the
         // recorder, for the next.

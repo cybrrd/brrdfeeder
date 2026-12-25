@@ -294,11 +294,11 @@ fn g2_records_match_preregistered_predictions() {
                 score(
                     "OWNER-VERSION-STAMP",
                     r["ecologee_protocol"] == "RemoteID_F3411_22a"
-                        && r["ecologee_protocol_version"] == "0.3.0",
+                        && r["ecologee_protocol_version"] == "0.4.0",
                 );
                 score(
                     "TGN-4.4-VERSION",
-                    r["generation"] == "G2" && r["ecologee_protocol_version"] == "0.3.0",
+                    r["generation"] == "G2" && r["ecologee_protocol_version"] == "0.4.0",
                 );
                 for (_, lat, lon) in systems.iter().filter(|(h, _, _)| hex.contains(h.as_str())) {
                     let near = |got: &Value, want: &Value| {

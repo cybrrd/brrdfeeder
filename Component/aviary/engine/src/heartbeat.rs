@@ -190,7 +190,7 @@ pub struct HeartbeatPayload {
     /// Trustworthy binary build sequence only; omission is not build zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_seq: Option<u64>,
-    /// Release ring: dev | staging | general (default general).
+    /// Update channel selected on the host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
     /// #183 — is the system clock GPS-disciplined / NTP-trusted? Frames only

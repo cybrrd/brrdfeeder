@@ -22,20 +22,15 @@ COMPONENT = Path(__file__).resolve().parents[3]
 
 class ObserverStore(PtyCase):
     def test_shared_bridge(self):
-        # The A4 harness installs this run's public key in a disposable source
-        # copy. Its normal build path consumes the key and its target is private.
         a4 = runpy.run_path(str(COMPONENT / 'tools/test-observer-catalogue.py'),
                             init_globals={'COMPONENT': COMPONENT})
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            key = root / 'test-key'
-            a4['openssl']('genpkey', '-algorithm', 'ED25519', '-out', key)
-            public = a4['openssl']('pkey', '-in', key, '-pubout', '-outform', 'DER')
             with a4['scratch'](os.environ.get('CARGO_TARGET_DIR') or '/var/tmp') as target:
-                observer = a4['stage_binary'](root, public[-32:], target)
+                observer = a4['stage_binary'](root, COMPONENT / 'catalogue/catalogue.json', target)
                 catalogue = root / 'catalogue'
-                subprocess.run([sys.executable, COMPONENT / 'tools/sign-catalogue.py',
-                                key, COMPONENT / 'catalogue-src', catalogue], check=True)
+                subprocess.run([sys.executable, COMPONENT / 'tools/build-catalogue.py',
+                                COMPONENT / 'catalogue-src', catalogue], check=True)
                 digest = hashlib.sha256((catalogue / 'catalogue.json').read_bytes()).hexdigest()
                 bridge = root / 'sys/bus/usb/devices/1-2'
                 bridge.mkdir(parents=True)
@@ -44,7 +39,7 @@ class ObserverStore(PtyCase):
                 for verified in (True, False):
                     with self.subTest(verified=verified):
                         if not verified:
-                            (catalogue / 'catalogue.json.sig').unlink()
+                            (catalogue / 'catalogue.json').unlink()
                         state = root / ('verified' if verified else 'refused')
                         state.mkdir()
                         self.observe(observer, root / 'sys', state, catalogue)

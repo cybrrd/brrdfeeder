@@ -6,7 +6,7 @@ use crate::audit::DropCounters;
 use crate::capture::{self, ForwardContext, PostParse};
 use crate::g2_input::extended_report;
 use crate::rid_ble::RidBle;
-use cybrrd_rid_protocol::models::{Node, NodeLocation};
+use cybrrd_rid_protocol::models::{Node, NodeLocation, PositionSource};
 use cybrrd_rid_protocol::record::ReceiverPosition;
 use serde_json::json;
 use std::collections::HashSet;
@@ -30,13 +30,13 @@ fn place() -> Place {
             lat: settings["latitude"].as_f64().unwrap(),
             lon: settings["longitude"].as_f64().unwrap(),
             alt_m: settings["altitude_m"].as_f64().unwrap() as f32,
-            position_source: None,
+            position_source: Some(PositionSource::ConfigStatic),
         },
         gps: Arc::default(),
     }
 }
 
-fn settings() -> ReceiverPosition {
+fn settings() -> Option<ReceiverPosition> {
     receiver_position(&place().settings, None, UNIX_EPOCH)
 }
 
@@ -256,7 +256,7 @@ fn every_vector_frame_received_is_on_disk() {
         assert_eq!(got["node"]["node_id"], "test-node");
         assert_eq!(got["node"]["software_version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(got["ecologee_protocol"], "RemoteID_F3411_22a");
-        assert_eq!(got["ecologee_protocol_version"], "0.5.0");
+        assert_eq!(got["ecologee_protocol_version"], "0.6.0");
         let id = got["identity"]["observation_id"]
             .as_str()
             .unwrap()
@@ -1248,7 +1248,7 @@ fn a_record_says_where_the_receiver_was() {
     let expected = &expected()["receiver_position"];
     let measured = expected["fix"]["measured_at_ms"].as_i64().unwrap();
     let cases = expected["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 6);
+    assert_eq!(cases.len(), 9);
     let mut recorder = Recorder::new("test-node", "0", || [0; 16]);
     let frame = data(&vector("bcn-ordinary")[0]);
     for case in cases {
@@ -1257,7 +1257,18 @@ fn a_record_says_where_the_receiver_was() {
         let fix = case["age_ms"].as_i64().map(|_| fix(measured, not_reported));
         let at = measured + case["age_ms"].as_i64().unwrap_or_default();
         let at = UNIX_EPOCH + Duration::from_millis(at as u64);
-        let position = receiver_position(&place().settings, fix.as_ref(), at);
+        let settings = if case["configured"] == false {
+            // As the engine reads settings that hold no position.
+            NodeLocation {
+                lat: 0.0,
+                lon: 0.0,
+                alt_m: 0.0,
+                position_source: None,
+            }
+        } else {
+            place().settings
+        };
+        let position = receiver_position(&settings, fix.as_ref(), at);
         let r = reception(at, Duration::ZERO, &TimeTrust::new(), None, position);
         let source = case["source"].as_str().unwrap();
         let mut want = expected[format!("{source}_record")].clone();

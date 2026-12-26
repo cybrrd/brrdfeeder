@@ -22,10 +22,6 @@ INSTALL = ROOT/'Component/brrdfeeder/install'
 SOURCE = (INSTALL/'brrdfeeder-install.sh').read_text()
 spec = importlib.util.spec_from_file_location('gps', INSTALL/'gps-seed.py')
 gps = importlib.util.module_from_spec(spec); spec.loader.exec_module(gps)
-CONSTANTS = SOURCE.split('# Default USB vendor:product IDs', 1)[1].split('# Canonical host config tree', 1)[0]
-CONSTANTS = CONSTANTS[CONSTANTS.index('\n'):]
-
-
 def sentence(body):
     check = 0
     for byte in body.encode(): check ^= byte
@@ -74,14 +70,7 @@ class Contract(unittest.TestCase):
             self.assertFalse(startup.exists())
 
     def rules(self):
-        block = SOURCE.split('# Verbatim aviary hardened block.', 1)[1].split('\n)\n', 1)[0]+'\n)\n'
-        block = block[block.index('\n'):]
-        command = ('set -eu\nGPS_SYMLINK=cybrrd_gps; BLE_SYMLINK=cybrrd_ble; '
-                   'gps_declared_usb_id=\"\"; GPS_USB_ID_FLAG=\"\"; GPS_USB_ID_PRESENT=0\n'
-                   +CONSTANTS+block+'\nprintf \"%s\\n\" \"$NEW_UDEV_CONTENT\"\n')
-        result = subprocess.run(['bash', '-c', command], text=True, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return result.stdout
+        return (ROOT/"Component/aviary/deploy/udev/99-cybrrd-brrdfeeder.rules").read_text()
 
     def test_five_supported_ids_and_negative_matches(self):
         rules = self.rules()
@@ -102,61 +91,6 @@ class Contract(unittest.TestCase):
             path = Path(d)/'99-fixture.rules'; path.write_text(rules)
             p = subprocess.run(['udevadm', 'verify', str(path)], capture_output=True, text=True)
             self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
-
-    def inventory(self, usb_id):
-        block = SOURCE.split('# Verify USB hardware visible', 1)[1].split('# Capture interface declared', 1)[0]
-        block = block[block.index('\n'):]
-        # Inventory fixtures must never open a host tty; real receive and busy
-        # behavior is exercised with PTYs in gps-usb-id/test-autodetect.py.
-        block = block.replace('\ngps_declared_usb_id=""\n',
-            '\ngps_nmea_confirm() { echo no-nmea; }\ngps_declared_usb_id=""\n')
-        with tempfile.TemporaryDirectory() as d:
-            sysfs = Path(d)/'sys'
-            device = sysfs/'devices/usb1/1-1'; (device/'interface').mkdir(parents=True)
-            (device/'idVendor').write_text(usb_id.split(':')[0]+'\n')
-            (device/'idProduct').write_text(usb_id.split(':')[1]+'\n')
-            tty = sysfs/'class/tty/ttyACM0'; tty.mkdir(parents=True)
-            (tty/'device').symlink_to(device/'interface')
-            script = 'set -eu\n'+CONSTANTS+f'''GPS_SYMLINK=cybrrd_gps; FIXTURE_ID={usb_id}
-gps_declared_usb_id=""; GPS_USB_ID_FLAG=""; GPS_USB_ID_PRESENT=0; GPS_PROMPT_NEEDED=0; HAVE_UBLOX=0
-''' + '''
-say() { echo "$*"; }
-ok() { echo "$*"; }
-warn() { echo "$*"; }
-lsusb() {
-  if [[ $* == '-d 1546:' && $FIXTURE_ID == 1546:* || $* == "-d $FIXTURE_ID" ]]; then
-    echo "Bus 001 Device 002: ID $FIXTURE_ID fixture receiver"
-  else return 1; fi
-}
-'''+block.replace('/sys/', str(sysfs)+'/')+'\necho supported=$HAVE_UBLOX\n'
-            result = subprocess.run(['bash', '-c', script], text=True, capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return result.stdout
-
-    def test_preflight_supported_family(self):
-        for product in ['01a5', '01a6', '01a7', '01a8', '01a9']:
-            with self.subTest(product=product):
-                output = self.inventory('1546:'+product)
-                self.assertIn('supported=1', output)
-                self.assertIn('1546:'+product, output)
-
-    def test_preflight_names_unknown_and_clone_without_mapping(self):
-        samples = []
-        for usb_id in ['1546:01aa', '1a86:7523', '10c4:ea60', '0403:6001']:
-            with self.subTest(usb_id=usb_id):
-                output = self.inventory(usb_id)
-                self.assertIn('supported=0', output)
-                self.assertIn(usb_id, output)
-                # A CP2102N is a candidate, not proof of GPS capability.
-                # This fixture has no tty data, so confirmation must fail.
-                if usb_id == '10c4:ea60':
-                    self.assertIn('GPS candidate USB 10c4:ea60', output)
-                    self.assertIn('No valid NMEA seen', output)
-                else:
-                    self.assertIn('not a supported GPS', output)
-                samples.append(output)
-        if os.environ.get('P0_EVIDENCE'):
-            (Path(os.environ['P0_EVIDENCE'])/'gps-unsupported-inventory.log').write_text('\n'.join(samples))
 
     def test_real_pty_unplug_replug_recovers_new_fix(self):
         with tempfile.TemporaryDirectory() as d:

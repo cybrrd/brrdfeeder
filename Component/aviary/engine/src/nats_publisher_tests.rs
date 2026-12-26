@@ -93,7 +93,6 @@ impl Fixture {
             vec![url],
             self.credentials.clone(),
             self.counters.clone(),
-            None,
             &self.config,
         )
         .unwrap()
@@ -376,7 +375,6 @@ async fn crash_writer_child() {
         vec![url],
         credentials,
         DropCounters::new(),
-        None,
         &Config {
             directory,
             cap_bytes: 1024 * 1024 * 16,
@@ -544,7 +542,7 @@ async fn broker_real_stream_info_confirms_ordered_batch() {
     .await
     .unwrap();
     assert!(
-        broker_barrier(&client, None).await.is_err(),
+        broker_barrier(&client).await.is_err(),
         "missing control stream falsely confirmed"
     );
     async_nats::jetstream::new(client.clone())
@@ -556,7 +554,7 @@ async fn broker_real_stream_info_confirms_ordered_batch() {
         .await
         .unwrap();
     let mut received = client.subscribe("test.telemetry").await.unwrap();
-    broker_barrier(&client, None).await.unwrap();
+    broker_barrier(&client).await.unwrap();
     let mut disk = Spool::open(&f.config).unwrap();
     for i in 0..1000 {
         assert!(disk
@@ -577,7 +575,6 @@ async fn broker_real_stream_info_confirms_ordered_batch() {
             &Notify::new(),
             &task_status,
             &mut changed,
-            None,
         )
         .await
     });
@@ -677,4 +674,14 @@ async fn publisher_confirms_each_byte_bounded_large_record_batch() {
         assert_eq!(payload.len(), payload_len);
         assert!(payload.iter().all(|byte| *byte == i as u8));
     }
+}
+
+#[tokio::test]
+async fn local_mode_has_no_delivery_or_spool() {
+    let handle = NatsHandle::local(DropCounters::new());
+    assert!(handle.tx.is_closed());
+    assert!(!handle.publish("test.local".into(), vec![1]).await);
+    assert_eq!(handle.status.connection_state(), "disabled");
+    assert_eq!(handle.status.spool_bytes.load(Ordering::Relaxed), 0);
+    assert_eq!(handle.counters.publish_failed.load(Ordering::Relaxed), 0);
 }

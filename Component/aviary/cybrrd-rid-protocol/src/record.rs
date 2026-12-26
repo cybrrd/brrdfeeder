@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 pub const PROTOCOL: &str = "RemoteID_F3411_22a";
 /// The version of the record format these records conform to.
-pub const PROTOCOL_VERSION: &str = "0.5.0";
+pub const PROTOCOL_VERSION: &str = "0.6.0";
 
 const HOUR_US: i64 = 3_600_000_000;
 /// 128 addresses with 16 ID types each: as many as [`BluetoothDecoder`] can hold.
@@ -132,7 +132,8 @@ pub struct Reception {
     pub rssi_dbm: Option<i32>,
     pub channel: Option<Channel>,
     pub data_rate_kbps: Option<u32>,
-    pub position: ReceiverPosition,
+    /// `None` when neither the GPS nor the settings say where the receiver is.
+    pub position: Option<ReceiverPosition>,
 }
 
 struct Earlier {
@@ -490,7 +491,10 @@ fn put(object: &mut Value, key: &str, value: Option<impl Into<Value>>) {
     }
 }
 
-fn position_value(p: &ReceiverPosition) -> Value {
+fn position_value(p: Option<&ReceiverPosition>) -> Value {
+    let Some(p) = p else {
+        return json!({"source": "unknown"});
+    };
     // As the shortest decimal that names the value: 320.1, not 320.1000061035156.
     let decimal = |v: f32| v.to_string().parse::<f64>().ok().filter(|v| v.is_finite());
     let mut value = json!({"latitude": p.latitude, "longitude": p.longitude});
@@ -530,7 +534,7 @@ fn reception_value(transport: Transport, r: &Reception, o: &Observation<'_>) -> 
         "clock_source": r.clock_source,
         "transport": transport.name(),
         "raw_frame_hex": hex(o.raw),
-        "receiver_position": position_value(&r.position),
+        "receiver_position": position_value(r.position.as_ref()),
     });
     put(&mut value, "rssi_dbm", r.rssi_dbm);
     put(&mut value, "data_rate_kbps", r.data_rate_kbps);

@@ -2,8 +2,13 @@
 <!-- SPDX-FileCopyrightText: 2026 Macawi LLC -->
 # Changelog
 
-## 0.95 — In development
+## 0.95.2
 
+- Start locally with an installation identity. GPS and enrollment are required for federated upload.
+- Verify one release manifest for both Podman images, the runtime, the installer and the host package including its catalogue.
+- Switch between side-by-side versions with health checks and automatic rollback. The daily update follows `latest` or `stable`.
+- `sudo brrdfeeder uninstall` removes the software and keeps settings, credentials and recordings. With `--purge` it deletes those too.
+- Install on a fresh 64-bit Trixie system. Migration of 0.9.x hosts is separate.
 - Signal strength of Wi-Fi Remote ID (`signal_rssi_dbm`) is now that of the frame.
   On adapters with several antennas it was the last antenna's, up to 23 dB lower in
   our recordings. Readings sent by earlier versions stay as they were, so values
@@ -12,12 +17,12 @@
   frames, now also of Bluetooth advertisements that the controller split or cut.
   Frames that the operating system dropped before the engine could read them are
   counted there too. Every record says where the receiver was, from GPS or its
-  settings.
+  settings, or that this is unknown.
 - `backhaul.remote_id_format: g2` sends those complete records instead of the present
   ones, for every frame received. The default, `g0`, sends what earlier versions sent.
   Set `g2` only for a server that reads it.
 
-## 0.9.1 — Unreleased candidate
+## 0.9.1
 
 - Admit Bluetooth 0bda:876e/0bda:8771/0bda:a728; report observed long-range capability and retain legacy capture after extended-scan refusal. Add cumulative Bluetooth decoder/drop diagnostics to operational reports. 8771 native proof remains pending.
 

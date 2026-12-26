@@ -157,19 +157,8 @@ fn privileged_resource_child() {
     println!("OBSERVED UID=1001 GID=20 exact bounding/effective caps; nl80211 monitor + pcap + GPS tty + HCI USER + rfkill open; clock NOT changed");
 }
 
-// D42 contract tests below are std-only so mutation probes can execute the exact
-// assertions without running the opt-in hardware tests above.
-const CUSTOMER_INSTALLER: &str = include_str!("../../../brrdfeeder/install/brrdfeeder-install.sh");
-
-fn heredoc<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
-    source
-        .split_once(start)
-        .expect("missing heredoc start")
-        .1
-        .split_once(end)
-        .expect("missing heredoc end")
-        .0
-}
+const ACTIVATE: &str = include_str!("../../../brrdfeeder/install/activate.sh");
+const RULES: &str = include_str!("../../deploy/udev/99-cybrrd-brrdfeeder.rules");
 
 #[test]
 fn deployment_contract_is_nonroot_and_devices_are_not_world_writable() {
@@ -181,10 +170,8 @@ fn deployment_contract_is_nonroot_and_devices_are_not_world_writable() {
         .lines()
         .any(|l| l == "NoNewPrivileges=true" || l == "User=0:0"));
     assert!(quadlet.contains("LimitCORE=0"));
-    for rules in [
-        include_str!("../../deploy/udev/99-cybrrd-brrdfeeder.rules"),
-        CUSTOMER_INSTALLER,
-    ] {
+    {
+        let rules = RULES;
         assert!(!rules.contains("MODE=\"0666\""));
         assert!(rules.contains("MODE=\"0660\""));
         assert!(rules.contains("GROUP=\"dialout\""));
@@ -193,53 +180,20 @@ fn deployment_contract_is_nonroot_and_devices_are_not_world_writable() {
 
 #[test]
 fn customer_udev_is_the_verbatim_hardened_block() {
-    let start = "NEW_UDEV_CONTENT=$(cat <<EOF\n";
-    let end = "\nEOF\n)";
-    let rules = heredoc(CUSTOMER_INSTALLER, start, end);
-    let reference = heredoc(
-        include_str!("../../deploy/bootstrap/brrdfeeder-install.sh"),
-        start,
-        end,
-    );
-    // P0-4 deliberately replaced the legacy single GPS ID with the tested
-    // supported-family generator. Keep checking every other hardened byte.
-    let gps = "# u-blox 7 GPS / GNSS receiver\nSUBSYSTEM==\"tty\", ATTRS{idVendor}==\"${UBLOX_VENDOR}\", ATTRS{idProduct}==\"${UBLOX_PRODUCT}\", SYMLINK+=\"${GPS_SYMLINK}\", GROUP=\"dialout\", MODE=\"0660\"";
-    let reference = reference.replace(gps, "# Supported u-blox USB family; one connected GPS, no wildcard clone probing.\n${GPS_UDEV_RULES}\n# Operator-declared, NMEA-confirmed non-u-blox GPS (sensors.gps.usb_id).\n${GPS_DECLARED_RULE}");
-    // The CP2102N rule only wakes qualification; it must never grant a
-    // symlink or permissions before the receive-only NMEA check succeeds.
-    let reference = reference.replace("\n# Operator-declared", "\n# CP2102N is only a candidate: trigger receive-only qualification, never map by ID.\nACTION==\"add\", SUBSYSTEM==\"tty\", ATTRS{idVendor}==\"10c4\", ATTRS{idProduct}==\"ea60\", TAG+=\"systemd\", ENV{SYSTEMD_WANTS}+=\"brrdfeeder-gps-runtime.service\"\n# Operator-declared");
-    // Hotplug appends the independently allowlist-tested canonical block;
-    // all prior non-GPS hardening remains byte-for-byte frozen.
-    let hotplug = include_str!("../../deploy/udev/99-cybrrd-brrdfeeder.rules")
-        .split_once("\n# BRRDfeeder supported Bluetooth hotplug;")
-        .unwrap()
-        .1
-        .trim_end();
-    let reference = format!("{reference}\n\n# BRRDfeeder supported Bluetooth hotplug;{hotplug}");
-    assert_eq!(rules, reference, "customer non-GPS udev hardening drifted");
-    let products = "readonly -a UBLOX_PRODUCTS=(01a5 01a6 01a7 01a8 01a9)";
-    assert_eq!(CUSTOMER_INSTALLER.matches(products).count(), 1);
-    let generator = heredoc(
-        CUSTOMER_INSTALLER,
-        "GPS_UDEV_RULES=$(",
-        "\n# Operator-declared",
-    );
-    assert_eq!(generator, "for product in \"${UBLOX_PRODUCTS[@]}\"; do\n  printf 'SUBSYSTEM==\"tty\", ATTRS{idVendor}==\"%s\", ATTRS{idProduct}==\"%s\", SYMLINK+=\"%s\", GROUP=\"dialout\", MODE=\"0660\"\\n' \"$UBLOX_VENDOR\" \"$product\" \"$GPS_SYMLINK\"\ndone)");
-    // Execute only this exact constant-checked generator: no hardware/effectors.
-    let generated = std::process::Command::new("bash").arg("-c").arg(format!(
-        "{products}\nUBLOX_VENDOR=1546; GPS_SYMLINK=cybrrd_gps\nGPS_UDEV_RULES=$({generator}\nprintf '%s\\n' \"$GPS_UDEV_RULES\""
-    )).output().expect("bash GPS generator fixture");
-    assert!(generated.status.success());
+    assert!(ACTIVATE.contains("install -m 0644 99-cybrrd-brrdfeeder.rules /etc/udev/rules.d/"));
+    let rules = RULES;
+    let candidate = rules.lines().find(|line| line.contains("10c4")).unwrap();
+    assert!(candidate.contains("ea60") && candidate.contains("brrdfeeder-gps-runtime.service"));
+    assert!(!candidate.contains("SYMLINK") && !candidate.contains("MODE"));
     let expected = ["01a5", "01a6", "01a7", "01a8", "01a9"].map(|product| format!(
         "SUBSYSTEM==\"tty\", ATTRS{{idVendor}}==\"1546\", ATTRS{{idProduct}}==\"{product}\", SYMLINK+=\"cybrrd_gps\", GROUP=\"dialout\", MODE=\"0660\"\n"
     )).join("");
-    assert_eq!(String::from_utf8(generated.stdout).unwrap(), expected);
+    assert!(rules.contains(&expected));
     let devices: Vec<_> = rules
         .lines()
         .filter(|l| l.starts_with("SUBSYSTEM==") || l.starts_with("KERNEL=="))
         .collect();
-    assert_eq!(devices.len(), 2);
-    assert_eq!(devices.len() + expected.lines().count(), 7); // two fixed + five GPS
+    assert_eq!(devices.len(), 7); // two fixed + five GPS
     for rule in devices {
         assert!(
             rule.contains("GROUP=\"dialout\", MODE=\"0660\""),
@@ -251,24 +205,26 @@ fn customer_udev_is_the_verbatim_hardened_block() {
 
 #[test]
 fn customer_quadlet_has_the_nonroot_identity_contract() {
-    let quadlet = heredoc(CUSTOMER_INSTALLER, "NEW_QUADLET=$(cat <<EOF\n", "\nEOF\n)");
+    let quadlet = include_str!("../../deploy/quadlet/brrdfeeder-engine.container");
+    assert!(ACTIVATE.contains("User=$uid:$gid"));
+    assert!(ACTIVATE.contains("PodmanArgs=--group-add=$dialout"));
     for line in [
-        "User=${TARGET_UID}:${TARGET_GID}", "GroupAdd=${DIALOUT_GID}",
+        "User=1001:20", "PodmanArgs=--group-add=20",
         "DropCapability=ALL", "AddCapability=CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_TIME",
         "ReadOnly=true", "LimitCORE=0", "Pull=never", "Network=host",
         "PodmanArgs=--cidfile=%t/%N.cid", "Notify=false",
-        "Environment=BRRDFEEDER_IDENTITY_INVOCATION=\\${INVOCATION_ID}",
+        "Environment=BRRDFEEDER_IDENTITY_INVOCATION=${INVOCATION_ID}",
         "Volume=%t/brrdfeeder-identity:/run/brrdfeeder-identity:ro",
         "RuntimeDirectory=brrdfeeder-identity", "RuntimeDirectoryMode=0755",
         "RuntimeDirectoryPreserve=no",
         "ExecStartPre=-/usr/local/libexec/brrdfeeder-image-identity prepare %t/brrdfeeder-identity",
         "ExecStartPost=-/usr/local/libexec/brrdfeeder-image-identity resolve %t/brrdfeeder-identity %t/%N.cid",
         "AddDevice=/dev/rfkill:/dev/rfkill:rw",
-        "AddDevice=/run/brrdfeeder-gps/device:/dev/${GPS_SYMLINK}:rw",
-        "Environment=BRRDFEEDER_GPS_TRANSPORT=/dev/${GPS_SYMLINK}",
+        "AddDevice=/run/brrdfeeder-gps/device:/dev/cybrrd_gps:rw",
+        "Environment=BRRDFEEDER_GPS_TRANSPORT=/dev/cybrrd_gps",
         "ExecStartPre=/usr/local/libexec/brrdfeeder-gps-runtime prepare",
-        "Volume=${SECRETS_DIR}:/etc/brrdfeeder/secrets:ro",
-        "Volume=${STATE_DIR}:/var/lib/brrdfeeder",
+        "Volume=/etc/brrdfeeder/secrets:/etc/brrdfeeder/secrets:ro",
+        "Volume=/var/lib/brrdfeeder:/var/lib/brrdfeeder:rw",
         "Documentation=https://github.com/cybrrd/brrdfeeder",
     ] {
         assert!(quadlet.lines().any(|l| l == line), "missing customer contract: {line}");
@@ -292,49 +248,41 @@ fn customer_quadlet_has_the_nonroot_identity_contract() {
             .lines()
             .filter(|l| l.starts_with("Image="))
             .collect::<Vec<_>>(),
-        ["Image=${CONTAINER_IMAGE}"]
+        ["Image=localhost/brrdfeeder-engine:verified"]
     );
 }
 
 #[test]
 fn customer_installs_the_canonical_identity_helper() {
-    assert_eq!(
-        heredoc(
-            CUSTOMER_INSTALLER,
-            "<<'IDENTITY_SH_EOF'\n",
-            "\nIDENTITY_SH_EOF"
-        ),
-        include_str!("../../deploy/bootstrap/brrdfeeder-image-identity.sh").trim_end()
-    );
-    assert!(CUSTOMER_INSTALLER.contains("chmod 0755 \"$IDENTITY_INSTALL\""));
+    assert!(ACTIVATE.contains(
+        "install -m 0755 brrdfeeder-image-identity.sh /usr/local/libexec/brrdfeeder-image-identity"
+    ));
+    assert!(include_str!("../../../brrdfeeder/release/assemble.py")
+        .contains("brrdfeeder-image-identity.sh"));
 }
 
 #[test]
 fn customer_identity_and_image_are_fail_closed() {
+    let provision = include_str!("../../../brrdfeeder/install/provision.sh");
     for required in [
-        "readonly TARGET_USER=\"brrdfeeder\"",
         "useradd --system --user-group --no-create-home",
-        "getent passwd \"$TARGET_USER\"",
-        "ACCOUNT_NAME _ TARGET_UID TARGET_GID _ TARGET_HOME TARGET_SHELL",
-        "\"$TARGET_UID\" -gt 0", "\"$TARGET_GID\" -gt 0",
-        "run install -d -m 0750 -o \"$TARGET_UID\" -g \"$TARGET_GID\" \"$STATE_DIR\"",
-        "run chown root:\"$TARGET_GID\" \"$CREDS_PATH\"",
-        "run chmod 0640 \"$CREDS_PATH\"",
-        "valid_image_pin \"$CONTAINER_IMAGE\" || fatal",
-        "CONTAINER_IMAGE=$INSTALLED_IMAGE",
-        "\"$REQUESTED_IMAGE\" == \"$INSTALLED_IMAGE\"",
-        "podman pull \"$CONTAINER_IMAGE\" || fatal",
-        "podman image inspect \"$CONTAINER_IMAGE\" --format '{{range .RepoDigests}}{{println .}}{{end}}'",
-        "grep -qxF \"$CONTAINER_IMAGE\"",
+        "getent passwd brrdfeeder",
+        "$uid -gt 0",
+        "$gid -gt 0",
+        "install -d -m 0750 -o \"$uid\" -g \"$gid\" /var/lib/brrdfeeder",
+        "os.fchmod(f.fileno(), 0o640)",
     ] {
-        assert!(CUSTOMER_INSTALLER.contains(required), "missing safety boundary: {required}");
+        assert!(
+            provision.contains(required),
+            "missing safety boundary {required}"
+        );
     }
-    assert!(!CUSTOMER_INSTALLER.contains("brrdfeeder-open:latest"));
-    assert!(!CUSTOMER_INSTALLER.contains("/home/operator"));
+    let installer = include_str!("../../../brrdfeeder/install/brrdfeeder-install.sh");
+    assert!(installer.contains("hashlib.file_digest"));
+    assert!(installer.contains("bad release signature"));
+    assert!(installer.contains("wrong SHA-256"));
+    assert!(installer.contains("run(\"podman\", \"image\", \"exists\""));
     assert!(
-        CUSTOMER_INSTALLER
-            .find("Pinned image RepoDigests mismatch")
-            .unwrap()
-            < CUSTOMER_INSTALLER.find("NEW_QUADLET=").unwrap()
+        installer.find("fetch(source or").unwrap() < installer.find("activate(candidate,").unwrap()
     );
 }

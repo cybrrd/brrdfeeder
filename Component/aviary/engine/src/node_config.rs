@@ -50,15 +50,15 @@ pub struct NodeYaml {
     pub status_interval_secs: u64,
     /// Installer-only legacy key; accepted with an engine deprecation warning.
     pub storage_class: Option<String>,
-    pub location: NodeLocationYaml,
+    pub location: Option<NodeLocationYaml>,
     /// Optional version override; if absent, defaults to crate version + "-ce".
     pub version: Option<String>,
-    /// D44 ring: dev | staging | general; absent defaults to general.
-    /// The signed release's ring must match this installer-owned assignment.
-    pub channel: Option<String>,
+    // Accept legacy uploader configurations without using their ring assignment.
+    #[serde(rename = "channel")]
+    pub legacy_channel: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeLocationYaml {
     pub latitude: f64,
@@ -201,6 +201,8 @@ pub struct BackhaulYaml {
     /// Which record of a Remote ID frame is sent. One or the other, never both.
     #[serde(default)]
     pub remote_id_format: RemoteIdFormat,
+    /// Absent in legacy configs. Only an already enrolled node inherits upload.
+    pub upload: Option<bool>,
     #[serde(default)]
     pub outage_spool: crate::outage_spool::Config,
     /// Legacy override is ignored; the engine derives its subject.
@@ -270,12 +272,7 @@ fn default_heartbeat_interval_secs() -> u64 {
 // move the sensor to site Y, and spoof captures-from-Y as captures-at-X.
 // This is the "Reputation-Portability Attack" the release approver identified 2026-05-26.
 //
-// Default policy (Wave 7.4): required=true. Operators who genuinely
-// want dev/test mode without GPS must explicitly set required=false,
-// which AUTOMATICALLY tags the heartbeat with node_position_source =
-// "config_static" — self-disclosing untrusted-mode signal that
-// downstream consumers (globe-backend Reputation Gravity, future
-// Task #81) can refuse to accumulate trust against.
+// Local capture needs no fix. Federation always requires one.
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -440,13 +437,7 @@ pub struct GpsYaml {
     /// receivers may use 4800, 38400, or 115200.
     #[serde(default = "default_gps_baud")]
     pub baud: u32,
-    /// **Trust primitive.** When true (default), the engine refuses to
-    /// start until the GPS sensor reaches Healthy within
-    /// startup_grace_secs. Operators must explicitly set false to run
-    /// in development/test mode — and that opt-out is wire-disclosed
-    /// in the heartbeat (`node_position_source: "config_static"`) so
-    /// downstream consumers can refuse to accumulate trust against
-    /// non-anchored sentinels.
+    /// Optional locally. Upload enforces the fix and clock checks at startup.
     #[serde(default = "default_gps_required")]
     pub required: bool,
     /// Cold-start grace window when `required: true`. Outdoor cold-start
@@ -495,13 +486,28 @@ fn default_gps_baud() -> u32 {
     9600
 }
 fn default_gps_required() -> bool {
-    true
-} // Wave 7.4 trust-tier default
+    false
+}
 fn default_gps_startup_grace_secs() -> u64 {
     120
 }
 fn default_gps_stale_after_secs() -> u64 {
     30
+}
+
+impl BackhaulYaml {
+    /// A unit that sends nothing sends no G2 either.
+    pub fn sends_g2(&self, upload: bool) -> bool {
+        upload && self.remote_id_format == RemoteIdFormat::G2
+    }
+
+    pub fn upload_enabled(&self, enrolled: bool) -> Result<bool, &'static str> {
+        match (self.upload, enrolled) {
+            (Some(false), _) => Ok(false),
+            (Some(true), false) => Err("upload requires enrollment"),
+            (_, enabled) => Ok(enabled),
+        }
+    }
 }
 
 impl EngineConfig {
@@ -543,17 +549,18 @@ impl EngineConfig {
         if let Some(records) = &cfg.capture.g2_records {
             records.validate()?;
         }
-        let loc = &cfg.node.location;
-        if !loc.latitude.is_finite()
-            || !(-90.0..=90.0).contains(&loc.latitude)
-            || !loc.longitude.is_finite()
-            || !(-180.0..=180.0).contains(&loc.longitude)
-            || !loc.elevation_meters.is_finite()
-        {
-            return Err("node.location coordinates must be finite and in range".into());
-        }
-        if !crate::silver::valid_coordinates(loc.latitude, loc.longitude) {
-            return Err("node.location: (0,0) is declared unknown, not a valid configured installation position".into());
+        if let Some(loc) = &cfg.node.location {
+            if !loc.latitude.is_finite()
+                || !(-90.0..=90.0).contains(&loc.latitude)
+                || !loc.longitude.is_finite()
+                || !(-180.0..=180.0).contains(&loc.longitude)
+                || !loc.elevation_meters.is_finite()
+            {
+                return Err("node.location coordinates must be finite and in range".into());
+            }
+            if !crate::silver::valid_coordinates(loc.latitude, loc.longitude) {
+                return Err("node.location: (0,0) is declared unknown, not a valid configured installation position".into());
+            }
         }
         cfg.loaded_config_hash = Some(format!(
             "sha256:{}",
@@ -566,12 +573,18 @@ impl EngineConfig {
     }
 
     pub fn silver_context(&self) -> crate::silver::Context {
+        let unknown = NodeLocationYaml::default();
+        let location = self.node.location.as_ref().unwrap_or(&unknown);
         crate::silver::Context {
             configured_position: crate::silver::ConfiguredPosition {
-                latitude: self.node.location.latitude,
-                longitude: self.node.location.longitude,
-                elevation_meters: self.node.location.elevation_meters,
-                source: crate::silver::ConfigSource::ConfigStatic,
+                latitude: location.latitude,
+                longitude: location.longitude,
+                elevation_meters: location.elevation_meters,
+                source: if self.node.location.is_some() {
+                    crate::silver::ConfigSource::ConfigStatic
+                } else {
+                    crate::silver::ConfigSource::Unknown
+                },
             },
             config_hash: self.loaded_config_hash.clone(),
             fresh_for_ms: self
@@ -604,13 +617,19 @@ impl EngineConfig {
     /// available; when GPS is stale or absent, the static value
     /// (ConfigStatic) flows through unchanged.
     pub fn to_node(&self) -> Node {
+        let unknown = NodeLocationYaml::default();
+        let location = self.node.location.as_ref().unwrap_or(&unknown);
         Node {
             id: self.node.id.clone(),
             location: NodeLocation {
-                lat: self.node.location.latitude,
-                lon: self.node.location.longitude,
-                alt_m: self.node.location.elevation_meters,
-                position_source: Some(PositionSource::ConfigStatic),
+                lat: location.latitude,
+                lon: location.longitude,
+                alt_m: location.elevation_meters,
+                position_source: self
+                    .node
+                    .location
+                    .as_ref()
+                    .map(|_| PositionSource::ConfigStatic),
             },
             version: self
                 .node
@@ -818,9 +837,10 @@ mod tests {
     #[test]
     fn status_file_rejects_nonstring_or_nonabsolute_at_config_load() {
         let path = std::env::temp_dir().join(format!("d19-config-{}.yaml", std::process::id()));
-        let base = include_str!("../../config.yaml")
-            .replace("latitude: 0.0", "latitude: 40.0")
-            .replace("longitude: 0.0", "longitude: -95.0");
+        let base = include_str!("../../config.yaml").replace(
+            "  status_file: /var/lib/brrdfeeder-status/status.json\n",
+            "",
+        );
         for invalid in [
             "123",
             "true",
@@ -1005,10 +1025,25 @@ backhaul: { broker_urls: ["tls://example.invalid:4222"], credentials_path: "/tmp
         let raw = include_str!("../../config.yaml");
         let cfg: EngineConfig = serde_saphyr::from_str(raw)
             .expect("reference config.yaml must match the engine schema");
-        assert!(
-            cfg.sensors.gps.required,
-            "reference config must not silently opt out of the GPS trust tier (REQ-BRRD-002)"
-        );
+        assert!(!cfg.sensors.gps.required);
+        assert!(!GpsYaml::default().required);
+        assert!(!cfg.backhaul.upload_enabled(false).unwrap());
+        assert!(!cfg.backhaul.upload_enabled(true).unwrap());
+        assert!(cfg.node.location.is_none());
+        assert!(cfg.to_node().location.position_source.is_none());
+    }
+
+    #[test]
+    fn existing_upload_is_preserved_and_requires_enrollment() {
+        let mut cfg: EngineConfig = serde_saphyr::from_str(include_str!(
+            "../tests/fixtures/config-compat/installer-native.yaml"
+        ))
+        .unwrap();
+        assert!(cfg.backhaul.upload_enabled(true).unwrap());
+        assert!(!cfg.backhaul.upload_enabled(false).unwrap());
+        cfg.backhaul.upload = Some(true);
+        assert!(cfg.backhaul.upload_enabled(false).is_err());
+        assert!(cfg.backhaul.upload_enabled(true).unwrap());
     }
 
     #[test]
@@ -1215,6 +1250,7 @@ mod yaml_migration_tests {
                 .unwrap()
                 .node
                 .location
+                .unwrap()
                 .latitude,
             11.0
         );
@@ -1252,7 +1288,7 @@ mod yaml_migration_tests {
             "  <<: &node_defaults {channel: dev, status_interval_secs: 17}\n  channel: general",
         );
         let cfg = load_text(&merged).unwrap();
-        assert_eq!(cfg.node.channel.as_deref(), Some("general"));
+        assert_eq!(cfg.node.legacy_channel.as_deref(), Some("general"));
         assert_eq!(cfg.node.status_interval_secs, 17);
         assert!(
             load_text(&merged.replace("status_interval_secs: 17", "unknown_node_key: 17")).is_err()
@@ -1294,6 +1330,9 @@ mod yaml_migration_tests {
         for (value, expected) in [("g0", RemoteIdFormat::G0), ("g2", RemoteIdFormat::G2)] {
             assert_eq!(format(with(value).unwrap()), expected);
         }
+        let g2 = with("g2").unwrap().backhaul;
+        assert!(g2.sends_g2(true) && !g2.sends_g2(false));
+        assert!(!load_text(valid).unwrap().backhaul.sends_g2(true));
         for value in [
             "G2", "g1", "g3", "both", "[g0, g2]", "", "null", "2", "true",
         ] {
@@ -1330,37 +1369,11 @@ mod yaml_migration_tests {
 
     #[test]
     fn fixture_covers_every_baseline_installer_field() {
-        let installer = include_str!("../../../brrdfeeder/install/brrdfeeder-install.sh");
-        let template = installer
-            .split("<<'CFGEOF'\n")
-            .nth(1)
-            .unwrap()
-            .split("\nCFGEOF")
-            .next()
-            .unwrap();
-        let mut generated: serde_json::Value = serde_saphyr::from_str(template).unwrap();
-        generated["node"]["id"] = "brrdfeeder-fixture-001".into();
-        generated["node"]["location"] = serde_json::json!({"latitude":40.882590,"longitude":-95.690920,"elevation_meters":320.0});
-        generated["capture"]["interface"] = "wlx001122334455".into();
-        let fixture: serde_json::Value = serde_saphyr::from_str(include_str!(
-            "../tests/fixtures/config-compat/installer-native.yaml"
-        ))
-        .unwrap();
-        assert_eq!(
-            generated, fixture,
-            "installer template gained or changed config fields"
-        );
-        // Additional writes: GPS_USBID_PY, bluetooth-state.py enabled_config,
-        // RELEASE_CONFIG_PY (the provisioned status path is already in CFGEOF).
-        generated["sensors"]["gps"]["usb_id"] = "10c4:ea60".into();
-        generated["sensors"]["rid_ble"] = serde_json::json!({"enabled":true,"unblock_rfkill":true,"adapter":{"usb_id":"0bda:876e"}});
-        generated["node"]["channel"] = "dev".into();
-        generated["upward"] = serde_json::json!({"spool_dir":"/var/lib/brrdfeeder/upward"});
-        let fixture: serde_json::Value = serde_saphyr::from_str(include_str!(
-            "../tests/fixtures/config-compat/installer-bridge-ble-updater.yaml"
-        ))
-        .unwrap();
-        assert_eq!(generated, fixture);
+        let cfg = load_text(include_str!("../../config.yaml")).unwrap();
+        assert!(cfg.node.status_file.is_some());
+        assert!(cfg.capture.hunter.enabled);
+        assert_eq!(cfg.backhaul.upload, Some(false));
+        assert!(cfg.upward.is_none());
     }
 
     #[test]

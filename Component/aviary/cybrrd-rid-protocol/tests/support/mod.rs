@@ -53,7 +53,7 @@ pub fn reception(n: u64) -> Reception {
         rssi_dbm: Some(-60),
         channel: None,
         data_rate_kbps: None,
-        position: SETTINGS,
+        position: Some(SETTINGS),
     }
 }
 

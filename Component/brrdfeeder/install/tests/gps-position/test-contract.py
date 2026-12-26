@@ -109,31 +109,11 @@ class Contract(unittest.TestCase):
             self.assertNotEqual(config.stat().st_ino,before.st_ino)
             self.assertEqual(config.stat().st_mode & 0o777,0o640)
             self.assertEqual(config.stat().st_uid,before.st_uid)
-    def test_embedding_service_and_uninstall_contract(self):
-        embedded=SOURCE.split("<<'GPS_SEED_EOF'\n",1)[1].split('\nGPS_SEED_EOF',1)[0]+'\n'
-        self.assertEqual(embedded,(INSTALL/'gps-seed.py').read_text())
-        for line in ['ExecStartPre=${GPS_SEED}','TimeoutStartSec=infinity','NotifyAccess=all',
-                     'run systemctl --no-block restart brrdfeeder-engine.service']:
-            self.assertIn(line,SOURCE)
-        self.assertNotIn('run systemctl restart brrdfeeder-engine.service',SOURCE)
-        helper=(INSTALL/'uninstall.sh').read_text()
-        self.assertIn('/usr/local/libexec/brrdfeeder-gps-seed',helper)
-        self.assertLess(helper.index('stop_unit system brrdfeeder-engine.service'),helper.index('for file in "${files[@]}"; do\n'))
-        template=SOURCE.split("<<'CFGEOF'\n",1)[1].split('\nCFGEOF',1)[0]
-        self.assertNotIn('location',yaml.safe_load(template)['node'])
-        self.assertTrue(yaml.safe_load(template)['sensors']['gps']['required'])
-
-    def test_bootstrap_position_has_no_prompt_or_required_flags(self):
-        source=(INSTALL/'bootstrap-prepare.sh').read_text()
-        section=source.split('# ── Sensor position',1)[1].split('# ── Fetch, verify',1)[0]
-        self.assertNotIn('/dev/tty',section)
-        self.assertNotIn('read -r',section)
-        script='bootstrap_note() { echo "$*"; }; bootstrap_die() { echo "$*"; exit 1; }; bootstrap_say() { :; };\n'
-        body=section[section.index('\n'):]
-        for mode,lat,lon,expected,phrase in [('fresh',0,0,0,'GPS service will wait'),('fresh',1,1,0,'expert override'),
-                                            ('fresh',1,0,1,'together'),('rerun',0,0,0,'preserved')]:
-            result=subprocess.run(['bash','-c',script+f'install_mode={mode}; lat_supplied={lat}; lon_supplied={lon};\n'+body],stdin=subprocess.DEVNULL,text=True,capture_output=True)
-            self.assertEqual(result.returncode,expected,result.stderr)
-            self.assertIn(phrase,result.stdout)
+    def test_local_capture_never_waits_for_position_seed(self):
+        unit=(ROOT/'Component/aviary/deploy/quadlet/brrdfeeder-engine.container').read_text()
+        self.assertNotIn('gps-seed',unit)
+        config=yaml.safe_load((ROOT/'Component/aviary/config.yaml').read_text())
+        self.assertNotIn('location',config['node'])
+        self.assertFalse(config['sensors']['gps']['required'])
 
 if __name__=='__main__': unittest.main(verbosity=2)

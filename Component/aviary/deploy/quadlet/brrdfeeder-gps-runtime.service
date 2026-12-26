@@ -3,7 +3,7 @@
 [Unit]
 Description=BRRDfeeder GPS runtime transport: hotplug discovery and recovery
 ConditionPathExists=/etc/brrdfeeder/config.yaml
-ConditionPathIsExecutable=/usr/local/libexec/brrdfeeder-gps-runtime
+ConditionFileIsExecutable=/usr/local/libexec/brrdfeeder-gps-runtime
 After=systemd-udevd.service
 [Service]
 Type=oneshot

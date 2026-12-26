@@ -74,18 +74,11 @@ class Summary(unittest.TestCase):
                     self.assertIn('Unknown' if changed else 'Failed',out.getvalue())
                     self.assertIn('_SYSTEMD_INVOCATION_ID='+invocation,run.call_args.args[0])
     def test_wiring_inventory_and_persistent_limit_disclosed(self):
-        source=(INSTALL/'brrdfeeder-install.sh').read_text()
-        # Installation now waits for current-invocation BLE readiness in its
-        # supervisor; the detailed standalone health summary remains available.
+        source=(INSTALL/'bluetooth-state.py').read_text()
         self.assertIn("elif args == ['health-summary']: health_summary()",source)
-        self.assertIn("'_SYSTEMD_INVOCATION_ID='+invocation",source)
-        self.assertIn("'Bluetooth': 'Check the Bluetooth adapter",source)
-        self.assertNotIn('sudo bash $0',source)
-        helper=(INSTALL/'uninstall.sh').read_text()
-        self.assertIn('Radio soft-block state is not restored',helper)
-        self.assertNotIn('reinstall enrolls as a NEW node',helper)
-        self.assertIn('same owner and hostname',helper)
-        self.assertIn('[[ $HAVE_REALTEK -eq 1 ]] || say "Legacy Nordic',source)
+        self.assertIn("unblock_rfkill",source)
+        self.assertIn("AddDevice=/dev/rfkill:/dev/rfkill:rw",
+                      (ROOT/'Component/aviary/deploy/quadlet/brrdfeeder-engine.container').read_text())
 
 class Rust(unittest.TestCase):
     def test_unchanged_rfkill_code_and_two_boots(self):

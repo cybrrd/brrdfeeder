@@ -50,21 +50,10 @@ class Contract(unittest.TestCase):
             self.assertTrue(gate.inspect('new.md', line))
             self.assertTrue(gate.inspect(path, line + b' changed'))
 
-    def test_legacy_account_is_explicit_and_fails_before_mutation(self):
-        script = gate.ROOT / 'Component/aviary/deploy/bootstrap/brrdfeeder-install.sh'
-        for user in ('', 'root', '../operator', 'operator;false'):
-            result = subprocess.run(['bash', str(script), '--dry-run'], capture_output=True,
-                text=True, timeout=3, env=dict(os.environ, BRRDFEEDER_LEGACY_USER=user))
-            self.assertEqual(result.returncode, 2)
-            self.assertIn('set BRRDFEEDER_LEGACY_USER', result.stderr)
-
-    def test_new_updater_files_use_current_markers(self):
-        for directory in ('deploy/host-updater', 'release-system/units'):
-            for suffix, marker in (('sh', 'installer'), ('service', 'service')):
-                path = gate.ROOT / 'Component/aviary' / directory / ('brrdfeeder-updater.' + suffix)
-                text = path.read_text()
-                self.assertIn('# BRRDfeeder signed-update ' + marker + '.', text)
-                self.assertEqual(gate.inspect(str(path.relative_to(gate.ROOT)), text.encode()), [])
+    def test_updater_files_use_current_markers(self):
+        for name in ('brrdfeeder-install.sh','brrdfeeder-update.timer','brrdfeeder-update.service'):
+            path = gate.ROOT / 'Component/brrdfeeder/install' / name
+            self.assertEqual(gate.inspect(str(path.relative_to(gate.ROOT)), path.read_bytes()), [])
 
     def test_new_index_file_is_scanned(self):
         with tempfile.TemporaryDirectory() as tmp:

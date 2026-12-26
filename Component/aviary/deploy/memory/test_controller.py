@@ -196,20 +196,13 @@ class Controller(unittest.TestCase):
         self.assertEqual(self.cmd.read_bytes(),self.original)
 
     def test_shipping_copies_and_restart_contract(self):
-        installer=(ROOT/'Component/brrdfeeder/install/brrdfeeder-install.sh').read_text()
-        embedded=installer.split("<<'MEMORY_CONTROLLER_EOF'\n",1)[1].split('\nMEMORY_CONTROLLER_EOF',1)[0]+'\n'
-        self.assertEqual(embedded,(HERE/'memory-controller.py').read_text())
-        for path in ('Component/aviary/deploy/quadlet/brrdfeeder-engine.container',
-                     'Component/aviary/release-system/units/brrdfeeder-updater.service',
-                     'Component/aviary/deploy/host-updater/brrdfeeder-updater.service'):
-            unit=(ROOT/path).read_text()
-            self.assertIn('StartLimitIntervalSec=0\n',unit)
-            self.assertNotIn('StartLimitBurst=3',unit)
-        self.assertIn('Restart=always\n',(ROOT/'Component/aviary/deploy/quadlet/brrdfeeder-engine.container').read_text())
-        self.assertNotIn('systemctl reboot',embedded)
-        self.assertIn('/usr/local/libexec/brrdfeeder-memory-controller enable || fatal',installer)
-        self.assertIn('/usr/local/libexec/brrdfeeder-memory-controller check || warn',installer)
-        self.assertLess(installer.index('# B06: enable the Pi controller'),installer.index('gate quadlets '))
+        install = (ROOT / "Component/brrdfeeder/install/activate.sh").read_text()
+        self.assertIn("install -m 0755 memory-controller.py /usr/local/libexec/brrdfeeder-memory-controller", install)
+        self.assertNotIn("systemctl reboot", (HERE / "memory-controller.py").read_text())
+        unit = (HERE.parent / "quadlet/brrdfeeder-engine.container").read_text()
+        self.assertIn("StartLimitIntervalSec=0\n", unit)
+        self.assertNotIn("StartLimitBurst=3", unit)
+        self.assertIn("Restart=always\n", unit)
 
 
 if __name__=='__main__':unittest.main()

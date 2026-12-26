@@ -284,7 +284,6 @@ async fn rejected_jwts_leave_file_and_live_connection_unchanged() {
         vec![peer.url.clone()],
         f.renewal.path().into(),
         crate::audit::DropCounters::new(),
-        None,
         &crate::outage_spool::Config {
             directory: f._root.0.join("outage"),
             ..Default::default()
@@ -435,7 +434,6 @@ async fn rotation_rereads_file_and_retains_offline_queue_in_order() {
         vec![peer.url.clone()],
         f.renewal.path(),
         crate::audit::DropCounters::new(),
-        None,
         &crate::outage_spool::Config {
             directory: f._root.0.join("outage"),
             ..Default::default()

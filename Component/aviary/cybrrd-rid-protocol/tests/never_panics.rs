@@ -128,7 +128,7 @@ fn evidence() -> impl Strategy<Value = Reception> {
                 rssi_dbm,
                 channel: None,
                 data_rate_kbps: None,
-                position: ReceiverPosition {
+                position: (fix.is_some() || number.is_some()).then_some(ReceiverPosition {
                     latitude: place[0],
                     longitude: place[1],
                     altitude_m: number,
@@ -141,7 +141,7 @@ fn evidence() -> impl Strategy<Value = Reception> {
                         },
                         None => ReceiverPositionSource::Configured,
                     },
-                },
+                }),
             },
         )
 }

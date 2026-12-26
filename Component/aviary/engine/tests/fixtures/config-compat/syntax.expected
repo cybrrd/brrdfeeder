@@ -45,6 +45,7 @@ EngineConfig {
         },
     },
     backhaul: BackhaulYaml {
+        remote_id_format: G0,
         outage_spool: Config {
             directory: "/var/lib/brrdfeeder/outage",
             cap_bytes: 2147483648,

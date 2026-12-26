@@ -40,16 +40,16 @@ pub(crate) fn fixture_frame(index: u64) -> Vec<u8> {
     })
     .unwrap()
 }
-struct Fixture {
+pub(crate) struct Fixture {
     root: PathBuf,
     config: Config,
     credentials: String,
     address: std::net::SocketAddr,
     socket: Mutex<Option<tokio::net::TcpSocket>>,
-    counters: DropCounters,
+    pub(crate) counters: DropCounters,
 }
 impl Fixture {
-    fn new(cap: u64) -> Self {
+    pub(crate) fn new(cap: u64) -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
         let base = std::env::var_os("B06_TEST_ROOT")
             .map(PathBuf::from)
@@ -80,9 +80,17 @@ impl Fixture {
             counters: DropCounters::new(),
         }
     }
-    fn start(&self) -> NatsHandle {
+    pub(crate) fn start(&self) -> NatsHandle {
+        self.start_with(format!("nats://{}", self.address))
+    }
+    /// With a real server in place of the peer.
+    pub(crate) fn at(self, url: String) -> (Self, NatsHandle) {
+        let handle = self.start_with(url);
+        (self, handle)
+    }
+    fn start_with(&self, url: String) -> NatsHandle {
         start(
-            vec![format!("nats://{}", self.address)],
+            vec![url],
             self.credentials.clone(),
             self.counters.clone(),
             None,
@@ -96,9 +104,11 @@ impl Drop for Fixture {
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
-struct Peer {
+pub(crate) struct Peer {
     batch_bytes: Arc<Mutex<Vec<usize>>>,
-    seen: Arc<Mutex<Vec<Vec<u8>>>>,
+    pub(crate) seen: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The subject of each message in `seen`.
+    pub(crate) subjects: Arc<Mutex<Vec<String>>>,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Peer {
@@ -107,7 +117,7 @@ impl Drop for Peer {
     }
 }
 impl Peer {
-    async fn start(fixture: &Fixture, confirm: bool) -> Self {
+    pub(crate) async fn start(fixture: &Fixture, confirm: bool) -> Self {
         let socket = fixture
             .socket
             .lock()
@@ -117,6 +127,8 @@ impl Peer {
         let listener = socket.listen(1024).unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let saved = seen.clone();
+        let subjects = Arc::new(Mutex::new(Vec::new()));
+        let saved_subjects = subjects.clone();
         let batch_bytes = Arc::new(Mutex::new(Vec::new()));
         let saved_batches = batch_bytes.clone();
         let task = tokio::spawn(async move {
@@ -124,7 +136,7 @@ impl Peer {
             loop {
                 tokio::select! {
                     result=listener.accept()=>{
-                        let Ok((stream,_))=result else {break;};let seen=saved.clone();
+                        let Ok((stream,_))=result else {break;};let seen=saved.clone();let subjects=saved_subjects.clone();
                         let batches=saved_batches.clone();
                         connections.spawn(async move {
                             let (rd,mut wr)=stream.into_split();let mut rd=BufReader::new(rd);
@@ -153,7 +165,7 @@ impl Peer {
                                             let body=serde_json::to_vec(&json!({"config":config,"created":"2026-01-01T00:00:00Z","state":{"messages":0,"bytes":0,"first_seq":0,"first_ts":"2026-01-01T00:00:00Z","last_seq":0,"last_ts":"2026-01-01T00:00:00Z","consumer_count":0}})).unwrap();
                                             if wr.write_all(format!("MSG {reply} {sid} {}\r\n",body.len()).as_bytes()).await.is_err(){return;}
                                             if wr.write_all(&body).await.is_err() || wr.write_all(b"\r\n").await.is_err(){return;}
-                                        } else {batch_bytes += raw.len(); seen.lock().unwrap().push(raw);}
+                                        } else {batch_bytes += raw.len(); subjects.lock().unwrap().push(fields[1].to_owned()); seen.lock().unwrap().push(raw);}
                                     },
                                     _=>panic!("unexpected synthetic NATS operation: {line}"),
                                 }
@@ -166,6 +178,7 @@ impl Peer {
         });
         Self {
             seen,
+            subjects,
             task,
             batch_bytes,
         }
@@ -201,7 +214,7 @@ async fn fixture_reserves_ephemeral_port_until_peer_starts() {
         assert_eq!(&greeting, b"INFO ");
     }
 }
-async fn until(mut ready: impl FnMut() -> bool, seconds: u64) {
+pub(crate) async fn until(mut ready: impl FnMut() -> bool, seconds: u64) {
     let end = tokio::time::Instant::now() + Duration::from_secs(seconds);
     while !ready() {
         assert!(

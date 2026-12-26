@@ -207,7 +207,7 @@ async fn ensure_monitor_mode(interface: &str, ifindex: u32) {
 /// `CaptureLiveness` clock on every frame, and re-opens cleanly when
 /// the watchdog requests it.
 pub async fn start_capture_loop(
-    tx: mpsc::Sender<NormalizedTelemetry>,
+    tx: Option<mpsc::Sender<NormalizedTelemetry>>,
     node: Node,
     interface: String,
     dedup_window_ms: u64,
@@ -497,7 +497,8 @@ pub async fn start_capture_loop(
 /// Shared post-decode path for Wi-Fi and BLE. State stays local to each reader;
 /// processing order and non-blocking backhaul semantics are identical.
 pub struct ForwardContext {
-    pub tx: mpsc::Sender<NormalizedTelemetry>,
+    /// Where G0 records go to be sent. `None` when the unit sends G2 instead.
+    pub tx: Option<mpsc::Sender<NormalizedTelemetry>>,
     pub node: Node,
     pub counters: DropCounters,
     pub hunter: Option<Arc<HunterState>>,
@@ -692,13 +693,14 @@ impl PostParse {
         }
 
         // Non-blocking send: backhaul saturation must not stall radio capture.
-        match self.context.tx.try_send(payload) {
-            Ok(()) => {
+        match self.context.tx.as_ref().map(|tx| tx.try_send(payload)) {
+            None => {}
+            Some(Ok(())) => {
                 self.context
                     .counters
                     .resumed(crate::telemetry_loss::Boundary::CaptureBackhaul);
             }
-            Err(TrySendError::Full(frame)) => {
+            Some(Err(TrySendError::Full(frame))) => {
                 self.context.counters.record_loss(
                     crate::telemetry_loss::Boundary::CaptureBackhaul,
                     frame.timestamp_utc,
@@ -708,7 +710,7 @@ impl PostParse {
                     .buffer_full
                     .fetch_add(1, Ordering::Relaxed);
             }
-            Err(TrySendError::Closed(frame)) => {
+            Some(Err(TrySendError::Closed(frame))) => {
                 self.context
                     .counters
                     .buffer_full
@@ -813,7 +815,7 @@ mod tests {
         let store = crate::tick_publisher::ObservationStore::new();
         let mut pipe = PostParse::new(
             ForwardContext {
-                tx,
+                tx: Some(tx),
                 node: static_node(),
                 counters: counters.clone(),
                 hunter: None,
@@ -854,7 +856,7 @@ mod tests {
             let gps = fresh_fix(now_unix_ms() as i64);
             let mut pipe = PostParse::new(
                 ForwardContext {
-                    tx,
+                    tx: Some(tx),
                     node: static_node(),
                     counters: counters.clone(),
                     hunter: Some(Arc::clone(&hunter)),
@@ -922,7 +924,7 @@ mod tests {
         let store = crate::tick_publisher::ObservationStore::new();
         let mut pipe = PostParse::new(
             ForwardContext {
-                tx,
+                tx: Some(tx),
                 node: static_node(),
                 counters: DropCounters::new(),
                 hunter: None,
@@ -991,7 +993,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(1);
         let mut pipe = PostParse::new(
             ForwardContext {
-                tx,
+                tx: Some(tx),
                 node: static_node(),
                 counters: DropCounters::new(),
                 hunter: None,

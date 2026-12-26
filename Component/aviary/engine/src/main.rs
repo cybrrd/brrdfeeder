@@ -313,11 +313,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Per-frame telemetry pump: drains captured frames, serializes, and
     // publishes via the shared multiplexed supervisor (#178). The warm-capture
     // armor now lives in the supervisor, so this is a thin drain-and-forward.
-    let bk_counters = counters.clone();
-    let bk_nats = nats.clone();
-    tokio::spawn(async move {
-        backhaul::run_telemetry_pump(rx, bk_nats, bk_counters).await;
-    });
+    // One format or the other: with G2 there is nowhere for a G0 record to go.
+    let sends_g2 = cfg.backhaul.remote_id_format == node_config::RemoteIdFormat::G2;
+    let tx = (!sends_g2).then_some(tx);
+    if !sends_g2 {
+        let bk_counters = counters.clone();
+        let bk_nats = nats.clone();
+        tokio::spawn(async move {
+            backhaul::run_telemetry_pump(rx, bk_nats, bk_counters).await;
+        });
+    }
 
     // Wave 7.1 Inc 7 + Inc 8 — substrate-audit channel. Now created
     // UNCONDITIONALLY: the Capture Liveness Watchdog (Inc 8) emits
@@ -455,16 +460,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // the capture loop's audit-envelope stamper; Wave 7.3b the heartbeat GPS
     // surface.
     let gps_latest: Arc<ArcSwap<Option<GpsFix>>> = Arc::new(ArcSwap::from_pointee(None));
-    // Local files only, and only when configured. A failure to start must not stop reception.
-    let g2_records = cfg.capture.g2_records.clone().and_then(|config| {
+    // Local files, sending, or both. Without files to write or G2 to send there is no recorder.
+    let g2_records = if sends_g2 || cfg.capture.g2_records.is_some() {
         let place = g2_records::Place {
             settings: node.location.clone(),
             gps: Arc::clone(&gps_latest),
         };
-        g2_records::start(config, &node.id, Arc::clone(&time_trust), place)
-            .inspect_err(|error| eprintln!("[g2-records] not started: {error}"))
-            .ok()
-    });
+        let files = cfg.capture.g2_records.clone();
+        let sender =
+            sends_g2.then(|| backhaul::G2Sender::new(nats.clone(), counters.clone(), &node.id));
+        match g2_records::start(files, sender, &node.id, Arc::clone(&time_trust), place) {
+            Ok(tap) => Some(tap),
+            // An engine that receives but sends nothing would look healthy.
+            Err(error) if sends_g2 => return Err(error.into()),
+            Err(error) => {
+                eprintln!("[g2-records] not started: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let gps_latest_for_task = Arc::clone(&gps_latest);
     let keeper_time_trust = Arc::clone(&time_trust);
     let clock_policy = cfg.sensors.gps.clock.clone();
@@ -731,7 +747,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let Some(ad) = reading else { break; };
                         let keep_running = decoder.ingest(&ad.ad, ad.addr, ad.rssi, ad.meta)
                             .is_none_or(|data| pipeline.forward(data));
-                        ble_dropped.fetch_add(decoder.take_unassociated_dropped(), std::sync::atomic::Ordering::Relaxed);
+                        // Such a message is left out of G0 only, so with G2 it is not a loss.
+                        let unassociated = decoder.take_unassociated_dropped();
+                        if !sends_g2 {
+                            ble_dropped.fetch_add(unassociated, std::sync::atomic::Ordering::Relaxed);
+                        }
                         if !keep_running { break; }
                     }
                 }

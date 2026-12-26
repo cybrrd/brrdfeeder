@@ -12,7 +12,10 @@
   frames, now also of Bluetooth advertisements that the controller split or cut.
   Frames that the operating system dropped before the engine could read them are
   counted there too. Every record says where the receiver was, from GPS or its
-  settings. Nothing is sent.
+  settings.
+- `backhaul.remote_id_format: g2` sends those complete records instead of the present
+  ones, for every frame received. The default, `g0`, sends what earlier versions sent.
+  Set `g2` only for a server that reads it.
 
 ## 0.9.1 — Unreleased candidate
 

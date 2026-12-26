@@ -74,3 +74,20 @@ renders Quadlet units and restarts services. A failed activation restores
 the preceding version and checks it again. After success it keeps the
 last three installations under `/opt/brrdfeeder/versions`. Configuration,
 credentials and observation data live outside these directories.
+
+## Uninstall
+
+```sh
+sudo brrdfeeder uninstall
+```
+
+This stops the services, returns the Bluetooth adapter to the system and
+removes the software, its container images and the `brrdhostutils` package.
+It keeps settings, credentials and recordings in `/etc/brrdfeeder`,
+`/var/lib/brrdfeeder`, `/var/lib/brrdfeeder-status` and
+`/var/lib/brrdfeeder-memory`, and a later install uses them again.
+**`sudo brrdfeeder uninstall --purge` deletes those too, and that cannot be
+undone.** It needs no GPS and no network. The Debian packages stay. The unit
+stays enrolled at the server. If a step fails, correct the cause and run the
+command again. Without the `brrdfeeder` command, as after a failed first
+install or to purge later, use `sudo bash ./brrdfeeder-install.sh uninstall`.

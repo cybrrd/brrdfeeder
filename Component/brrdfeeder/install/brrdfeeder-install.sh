@@ -24,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import pwd
 import re
 import shutil
 import subprocess
@@ -43,6 +44,18 @@ LOCK = Path("/run/brrdfeeder-update.lock")
 INSTALLER = "brrdfeeder-install.sh"
 IMAGES = ("brrdfeeder-engine", "brrdhouse")
 SERVICES = ("brrdfeeder-engine.service", "brrdhouse.service", "brrd-hostd.service")
+# What provision.sh, activate.sh and the running services put on the host, for uninstall.
+HOST = Path("/")
+UNITS = tuple("brrdfeeder-" + name for name in ("memory", "gps-runtime", "ble-takeover", "update"))
+RULES = "etc/udev/rules.d/99-cybrrd-brrdfeeder.rules"
+BLUETOOTH = "usr/local/libexec/brrdfeeder-bluetooth"
+COMMAND = "usr/local/bin/brrdfeeder"
+FILES = (RULES, *("etc/systemd/system/" + unit + kind for unit in UNITS for kind in (".service", ".timer")),
+         *("etc/containers/systemd/" + image + ".container" for image in IMAGES),
+         *("usr/local/libexec/brrdfeeder-" + name for name in
+           ("gps-runtime", "memory-controller", "host-memory", "image-identity")), BLUETOOTH, COMMAND)
+RUNTIME = tuple("run/brrdfeeder-" + name for name in ("gps", "bluetooth", "memory", "identity"))
+KEPT = ("etc/brrdfeeder", "var/lib/brrdfeeder", "var/lib/brrdfeeder-status", "var/lib/brrdfeeder-memory")
 
 
 def version(text):
@@ -217,18 +230,62 @@ def install(channel, source=None, requested=None, interface=None):
     print("Running BRRDfeeder " + release)
 
 
+def uninstall(purge):
+    # Every step can be repeated, so a run that stopped halfway is finished by the next one.
+    if not (ROOT / "versions").is_dir() and os.path.lexists(HOST / COMMAND):
+        raise RuntimeError("not installed by this installer; use the uninstall of the installed version")
+    # Timers and rules first: they start the helpers that take the adapters.
+    for unit in UNITS:
+        subprocess.run(["systemctl", "disable", "--now", unit + ".timer"], check=False, stderr=subprocess.DEVNULL)
+    (HOST / RULES).unlink(missing_ok=True)
+    run("udevadm", "control", "--reload-rules")
+    for service in (*SERVICES[:2], *(unit + ".service" for unit in UNITS)):
+        subprocess.run(["systemctl", "stop", service], check=False, stderr=subprocess.DEVNULL)
+        if subprocess.run(["systemctl", "is-active", "--quiet", service], check=False).returncode == 0:
+            raise RuntimeError(service + " did not stop; nothing was deleted")
+    # Bluetooth goes back to the system while its helper is still here.
+    if (HOST / BLUETOOTH).exists():
+        run(HOST / BLUETOOTH, "restore")
+    run("dpkg", "--purge" if purge else "--remove", "brrdhostutils")
+    for name in FILES:
+        if name != COMMAND:
+            (HOST / name).unlink(missing_ok=True)
+    run("systemctl", "daemon-reload")
+    if (ROOT / "versions").is_dir():
+        for path in (ROOT / "versions").iterdir():
+            for image in IMAGES:
+                subprocess.run(["podman", "rmi", "localhost/" + image + ":" + path.name],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    for path in [HOST / name for name in RUNTIME] + ([HOST / name for name in KEPT] if purge else []):
+        if path.exists():
+            shutil.rmtree(path)
+    if purge and any(user.pw_name == "brrdfeeder" for user in pwd.getpwall()):
+        run("userdel", "brrdfeeder")
+    # The command goes last, so that it is there to run again if anything above failed.
+    (HOST / COMMAND).unlink(missing_ok=True)
+    if ROOT.exists():
+        shutil.rmtree(ROOT)
+    kept = [str(HOST / name) for name in KEPT if (HOST / name).exists()]
+    print("BRRDfeeder is removed." + (" Kept: " + ", ".join(kept) + ". Installing again uses them." if kept else ""))
+    print("Packages that were installed with it stay: podman, python3-yaml, iw, usbutils.")
+
+
 def main(program, argv):
     parser = argparse.ArgumentParser(prog=Path(program).name)
     parser.add_argument("--version", action="version", version="BRRDfeeder " + VERSION)
-    parser.add_argument("command", nargs="?", choices=["install", "update", "check"])
+    parser.add_argument("command", nargs="?", choices=["install", "update", "check", "uninstall"])
     parser.add_argument("--channel", choices=["latest", "stable"])
     parser.add_argument("--from", dest="source", type=Path, help="local signed release directory")
     parser.add_argument("--to", type=version_arg, help="request an exact version, including older releases")
     parser.add_argument("--interface", help="dedicated capture interface on fresh install")
+    parser.add_argument("--purge", action="store_true",
+                        help="with uninstall: also delete settings, credentials and recordings")
     parser.add_argument("--daily", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.command is None and Path(program).name == "brrdfeeder":
-        parser.error("choose update or check")
+        parser.error("choose update, check or uninstall")
+    if args.purge and args.command != "uninstall":
+        parser.error("--purge goes with uninstall")
     if os.geteuid() or platform.machine() != "aarch64":
         parser.error("run as root on an arm64 Pi")
     if PUBLIC_KEY.startswith("@"):
@@ -241,6 +298,9 @@ def main(program, argv):
             if not healthy(installed, time.time_ns()):
                 raise RuntimeError("health check failed")
             print("Healthy BRRDfeeder " + installed)
+            return
+        if args.command == "uninstall":
+            uninstall(args.purge)
             return
         settings = ETC / "updates.json"
         cfg = json.loads(settings.read_bytes()) if settings.exists() else {"channel": "latest", "daily": True}

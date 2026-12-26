@@ -7,6 +7,7 @@
 - Start locally with an installation identity. GPS and enrollment are required for federated upload.
 - Verify one release manifest for both Podman images, the runtime, the installer and the host package including its catalogue.
 - Switch between side-by-side versions with health checks and automatic rollback. The daily update follows `latest` or `stable`.
+- `sudo brrdfeeder uninstall` removes the software and keeps settings, credentials and recordings. With `--purge` it deletes those too.
 - Install on a fresh 64-bit Trixie system. Migration of 0.9.x hosts is separate.
 - Signal strength of Wi-Fi Remote ID (`signal_rssi_dbm`) is now that of the frame.
   On adapters with several antennas it was the last antenna's, up to 23 dB lower in

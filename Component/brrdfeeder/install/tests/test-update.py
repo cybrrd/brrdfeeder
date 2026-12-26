@@ -193,6 +193,118 @@ class Update(unittest.TestCase):
         self.assertEqual(second["capture"]["interface"], "wlan2")
         self.assertNotIn("adapter_usb_id", second["capture"])
 
+    KEPT = ("etc/brrdfeeder/config.yaml", "etc/brrdfeeder/secrets/unit.creds",
+            "var/lib/brrdfeeder/g2/g2-1.jsonl", "var/lib/brrdfeeder-memory/log")
+
+    def host(self):
+        """The shipped activate.sh, run on a private root with only its host commands replaced."""
+        host = self.app.HOST = self.work / "host"
+        for name in ("usr/local/bin", "usr/local/libexec", "etc/udev/rules.d", "etc/systemd/system",
+                     "etc/containers/systemd"):
+            (host / name).mkdir(parents=True)
+            (host / name / "someone-elses").write_text("stays")
+        for name in (*self.KEPT, "run/brrdfeeder-gps/state.json", "run/brrdfeeder-memory/now"):
+            (host / name).parent.mkdir(parents=True, exist_ok=True)
+            (host / name).write_text("data")
+        tools = self.work / "tools"
+        tools.mkdir()
+        for name, does in {"dpkg": "", "udevadm": "", "systemctl": "", "id": "echo 990", "getent": "echo dialout:x:20:"}.items():
+            (tools / name).write_text("#!/bin/sh\n" + does + "\n")
+            (tools / name).chmod(0o755)
+        script = runtime()["activate.sh"]
+        for name in ("/etc/", "/usr/local/"):
+            script = script.replace(name, str(host) + name)
+        script = script.replace("/opt/brrdfeeder", str(self.app.ROOT))
+        subprocess.run(["bash", "-s", "0.95.0", "latest"], input=script, text=True, check=True,
+                       env={**os.environ, "PATH": str(tools) + ":" + os.environ["PATH"]})
+        self.assertTrue((host / self.app.BLUETOOTH).is_file())
+        self.assertTrue((host / "usr/local/bin/brrdfeeder").is_symlink())
+        self.app.run.reset_mock()
+        return host
+
+    def uninstall(self, *args, active=(), account=True):
+        self.log = []
+        def host_command(command, **_):
+            self.log.append(" ".join(map(str, command)))
+            return Mock(returncode=0 if command[1] == "is-active" and command[-1] in active else 3)
+        self.app.run.side_effect = self.app.run.side_effect or (
+            lambda *command, **_: self.log.append(" ".join(map(str, command))))
+        users = [types.SimpleNamespace(pw_name=n) for n in ("root", *(["brrdfeeder"] if account else []))]
+        with patch.object(self.app.os, "geteuid", return_value=0), \
+             patch.object(self.app.platform, "machine", return_value="aarch64"), \
+             patch.object(self.app.pwd, "getpwall", return_value=users), \
+             patch.object(self.app.subprocess, "run", side_effect=host_command):
+            self.app.main("brrdfeeder", ["uninstall", *args])
+
+    def files(self, host):
+        return {str(p.relative_to(host)) for p in host.rglob("*") if not p.is_dir() or p.is_symlink()}
+
+    OTHERS = {name + "/someone-elses" for name in ("usr/local/bin", "usr/local/libexec", "etc/udev/rules.d",
+                                                   "etc/systemd/system", "etc/containers/systemd")}
+
+    def test_uninstall_keeps_data_and_installs_again(self):
+        host = self.host()
+        self.uninstall()
+        self.assertEqual(self.files(host), {*self.OTHERS, *self.KEPT})
+        self.assertFalse(self.app.ROOT.exists())
+        self.assertIn("dpkg --remove brrdhostutils", self.log)
+        self.assertIn("podman rmi localhost/brrdfeeder-engine:0.95.0", self.log)
+        self.assertNotIn("userdel brrdfeeder", self.log)
+        # Bluetooth goes back after the engine and the timer that takes it have stopped.
+        back = next(i for i, c in enumerate(self.log) if c.endswith("brrdfeeder-bluetooth restore"))
+        for before in ("disable --now brrdfeeder-ble-takeover.timer", "stop brrdfeeder-engine.service",
+                       "stop brrdfeeder-ble-takeover.service"):
+            self.assertLess(self.log.index("systemctl " + before), back)
+        self.uninstall()  # Once more changes nothing.
+        self.assertEqual(self.files(host), {*self.OTHERS, *self.KEPT})
+        self.app.run.side_effect = None
+        self.update(0)
+        self.assertEqual(self.current.resolve().name, "0.95.0")
+
+    def test_purge_deletes_data(self):
+        host = self.host()
+        self.uninstall("--purge")
+        self.assertEqual(self.files(host), self.OTHERS)
+        self.assertIn("dpkg --purge brrdhostutils", self.log)
+        self.assertIn("userdel brrdfeeder", self.log)
+
+    def test_purge_after_uninstall(self):
+        host = self.host()
+        self.uninstall()
+        self.uninstall("--purge", account=False)
+        self.assertEqual(self.files(host), self.OTHERS)
+        self.assertNotIn("userdel brrdfeeder", self.log)
+
+    def test_uninstall_stops_before_deleting(self):
+        host = self.host()
+        before = self.files(host) - {self.app.RULES}
+        with self.assertRaisesRegex(RuntimeError, "did not stop"):
+            self.uninstall("--purge", active=("brrdfeeder-engine.service",))
+        self.assertEqual(self.files(host), before)
+
+        def refuse(*command, **_):
+            if command[-1] == "restore":
+                raise subprocess.CalledProcessError(1, command)
+        self.app.run.side_effect = refuse
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.uninstall("--purge")
+        self.assertEqual(self.files(host), before)
+        self.app.run.side_effect = None
+        self.uninstall("--purge")
+        self.assertEqual(self.files(host), self.OTHERS)
+
+    def test_uninstall_leaves_an_older_installation(self):
+        host = self.host()
+        self.app.shutil.rmtree(self.app.ROOT)
+        before = self.files(host)
+        with self.assertRaisesRegex(RuntimeError, "not installed by this installer"):
+            self.uninstall("--purge")
+        self.assertEqual((self.files(host), self.log), (before, []))
+
+    def test_purge_goes_with_uninstall_only(self):
+        with patch("sys.stderr"), self.assertRaises(SystemExit):
+            self.command("--purge")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

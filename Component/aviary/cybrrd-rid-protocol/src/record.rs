@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 pub const PROTOCOL: &str = "RemoteID_F3411_22a";
 /// The version of the record format these records conform to.
-pub const PROTOCOL_VERSION: &str = "0.3.0";
+pub const PROTOCOL_VERSION: &str = "0.4.0";
 
 const HOUR_US: i64 = 3_600_000_000;
 /// 128 addresses with 16 ID types each: as many as [`BluetoothDecoder`] can hold.
@@ -118,6 +118,13 @@ struct Earlier {
     observation_id: String,
 }
 
+/// The radio a frame was lost on when nothing more is known about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Radio {
+    Wifi,
+    Bluetooth,
+}
+
 /// Turns candidate frames into records, and counts those it cannot.
 pub struct Recorder {
     node: Value,
@@ -129,6 +136,7 @@ pub struct Recorder {
     earlier: VecDeque<Earlier>,
     pages: Pages,
     drops: BTreeMap<(Transport, String), u64>,
+    lost_unseen: BTreeMap<Radio, u64>,
 }
 
 impl Recorder {
@@ -147,6 +155,7 @@ impl Recorder {
             earlier: VecDeque::new(),
             pages: Pages::default(),
             drops: BTreeMap::new(),
+            lost_unseen: BTreeMap::new(),
         }
     }
 
@@ -186,6 +195,13 @@ impl Recorder {
             .or_default() += 1;
     }
 
+    /// Count frames of any kind that the operating system dropped before anyone could read them.
+    pub fn lost_unseen(&mut self, radio: Radio, count: u64) {
+        if count > 0 {
+            *self.lost_unseen.entry(radio).or_default() += count;
+        }
+    }
+
     /// The frames, and the authentication page sets given up, that were counted since the last call.
     /// `None` when there were none.
     pub fn take_drops(&mut self, from_us: u64, to_us: u64) -> Option<Value> {
@@ -203,7 +219,18 @@ impl Recorder {
                 json!({"transport": transport.name(), "reason": reason, "count": count})
             })
             .collect();
-        (!counts.is_empty() || !given_up.is_empty()).then(|| {
+        let lost_unseen: Vec<Value> = std::mem::take(&mut self.lost_unseen)
+            .into_iter()
+            .map(|(radio, count)| {
+                let radio = match radio {
+                    Radio::Wifi => "wifi",
+                    Radio::Bluetooth => "bluetooth",
+                };
+                json!({"radio": radio, "count": count})
+            })
+            .collect();
+        let any = !counts.is_empty() || !given_up.is_empty() || !lost_unseen.is_empty();
+        any.then(|| {
             let mut report = json!({
                 "node": self.node,
                 "interval_start_utc": utc(from_us),
@@ -212,6 +239,9 @@ impl Recorder {
             });
             if !given_up.is_empty() {
                 report["authentication_given_up"] = given_up.into();
+            }
+            if !lost_unseen.is_empty() {
+                report["lost_unseen"] = lost_unseen.into();
             }
             report
         })

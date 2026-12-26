@@ -8,7 +8,7 @@
 mod support;
 
 use cybrrd_rid_protocol::observation::{Controller, EventType};
-use cybrrd_rid_protocol::record::{Channel, ChannelSource, ClockTrust, Reception};
+use cybrrd_rid_protocol::record::{Channel, ChannelSource, ClockTrust, Radio, Reception};
 use serde_json::{json, Value};
 
 fn main() {
@@ -57,6 +57,13 @@ fn main() {
         }
     }
     if folder.is_none() {
+        let mut recorder = support::recorder();
+        recorder.lost_unseen(Radio::Wifi, 7);
+        recorder.lost_unseen(Radio::Bluetooth, 2);
+        println!(
+            "{}",
+            json!({"vector": "lost-unseen", "class": "DropReport", "record": recorder.take_drops(0, 1)})
+        );
         unusual(&transports);
         authentication();
     }

@@ -219,6 +219,19 @@ impl RidBle {
         }
     }
 
+    pub(crate) fn count_lost(
+        &self,
+        socket: std::os::fd::RawFd,
+        total: &mut crate::g2_records::Total,
+    ) {
+        if let (Some(tap), Some(now)) = (&self.3, dropped(socket)) {
+            tap.unseen(
+                cybrrd_rid_protocol::record::Radio::Bluetooth,
+                total.increase(now),
+            );
+        }
+    }
+
     pub(crate) fn receive(&self, packet: &[u8]) -> io::Result<(usize, Vec<Advertisement>, bool)> {
         if let Some(tap) = &self.3 {
             tap.bluetooth(packet);
@@ -309,6 +322,7 @@ impl RidBle {
         let mut last_ad = Instant::now();
         let quiet = Duration::from_secs(self.0.quiet_window_s);
         let mut ticker = tokio::time::interval(Duration::from_millis(250));
+        let mut total = crate::g2_records::Total::default();
         let mut rescan = tokio::time::interval(RESCAN);
         rescan.tick().await;
         transition(
@@ -328,6 +342,7 @@ impl RidBle {
                     }
                 }
                 _ = ticker.tick() => {
+                    self.count_lost(socket.0.as_raw_fd(), &mut total);
                     if quiet_expired(last_ad.elapsed(), quiet) {
                         transition(ctx, health, SensorState::Degraded, Some("no advertisers".into()), false);
                     }
@@ -361,6 +376,7 @@ impl RidBle {
                 }
             }
         }
+        self.count_lost(socket.0.as_raw_fd(), &mut total);
         let (opcode, params) = scan_enable(extended, false);
         socket.command(opcode, &params).await?;
         println!("[rid_ble] passive scan stopped");
@@ -843,6 +859,25 @@ fn usb_identity(path: &Path) -> Option<String> {
 }
 
 struct HciSocket(AsyncFd<OwnedFd>);
+
+/// How many messages the system has dropped because this socket's buffer was full.
+pub(crate) fn dropped(fd: std::os::fd::RawFd) -> Option<u32> {
+    // SO_MEMINFO fills up to nine counters; SK_MEMINFO_DROPS is the last.
+    let mut counters = [0u32; 9];
+    let mut size = std::mem::size_of_val(&counters) as libc::socklen_t;
+    // SAFETY: the pointer and size describe `counters`, which outlives the call.
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_MEMINFO,
+            counters.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    (rc == 0 && size as usize == std::mem::size_of_val(&counters)).then_some(counters[8])
+}
+
 #[repr(C)]
 struct HciAddress {
     family: libc::sa_family_t,

@@ -148,6 +148,10 @@ expressions are messages, configuration checks and fixed reason names.
 Joining split Bluetooth reports adds slices, lengths and lists in memory to those
 two files. No file is opened or named, and the projected path set is identical.
 
+Counting what the operating system dropped reads one number from the open capture and
+one from the open Bluetooth socket. It touches no file, and the projected path set is
+identical.
+
 ## Helper 5 qualification tools (0.9.1 candidate)
 
 The helper target/diagnostic changes alter string expressions but introduce no

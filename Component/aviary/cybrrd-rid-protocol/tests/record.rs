@@ -7,7 +7,9 @@
 mod support;
 
 use cybrrd_rid_protocol::observation::{AddressType, Controller, EventType, Phy};
-use cybrrd_rid_protocol::record::{Channel, ChannelSource, ClockTrust, Reception, Transport};
+use cybrrd_rid_protocol::record::{
+    Channel, ChannelSource, ClockTrust, Radio, Reception, Transport,
+};
 use serde_json::{json, Value};
 use support::{advertisement, bytes, controller, hex, reception, record, recorder, vectors};
 
@@ -1030,4 +1032,19 @@ fn the_memory_of_origins_is_bounded() {
             .len(),
         1
     );
+}
+
+#[test]
+fn frames_lost_unseen_add_up_until_reported() {
+    let mut rec = recorder();
+    rec.lost_unseen(Radio::Bluetooth, 0);
+    assert!(rec.take_drops(0, 1).is_none());
+    rec.lost_unseen(Radio::Wifi, 3);
+    rec.lost_unseen(Radio::Wifi, 4);
+    let report = rec.take_drops(0, 1).expect("a report");
+    assert_eq!(
+        report["lost_unseen"],
+        json!([{"radio": "wifi", "count": 7}])
+    );
+    assert!(rec.take_drops(0, 1).is_none());
 }

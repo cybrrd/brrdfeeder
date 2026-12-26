@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Macawi LLC
 use arc_swap::ArcSwap;
 use cybrrd_rid_protocol::models::{Node, NodeLocation, NormalizedTelemetry, PositionSource};
+use cybrrd_rid_protocol::record::Radio;
 use pcap::Capture;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -391,7 +392,17 @@ pub async fn start_capture_loop(
                 dedup_window_ms,
             );
 
-            loop {
+            let (mut total, mut counted) = (crate::g2_records::Total::default(), Instant::now());
+            let mut count_lost = |cap: &mut Capture<pcap::Active>| {
+                if let (Some(g2), Ok(stat)) = (&inner_g2, cap.stats()) {
+                    g2.unseen(Radio::Wifi, total.increase(stat.dropped));
+                }
+            };
+            let exit = loop {
+                if counted.elapsed() >= Duration::from_secs(1) {
+                    counted = Instant::now();
+                    count_lost(&mut cap);
+                }
                 let packet = match cap.next_packet() {
                     Ok(p) => p,
                     Err(pcap::Error::TimeoutExpired) => {
@@ -400,7 +411,7 @@ pub async fn start_capture_loop(
                         // timeout. Check whether the watchdog wants us
                         // to re-open, then keep waiting.
                         if inner_liveness.restart_requested.load(Ordering::Relaxed) {
-                            return InnerExit::RestartRequested;
+                            break InnerExit::RestartRequested;
                         }
                         continue;
                     }
@@ -408,7 +419,7 @@ pub async fn start_capture_loop(
                         // Hard capture error — the device is likely gone
                         // (USB re-enumeration, driver crash). Exit so the
                         // outer loop can re-establish.
-                        return InnerExit::CaptureError(e.to_string());
+                        break InnerExit::CaptureError(e.to_string());
                     }
                 };
 
@@ -425,13 +436,15 @@ pub async fn start_capture_loop(
                     stamp_hunter.as_deref(),
                     &mut pipeline,
                 ) {
-                    return InnerExit::ChannelClosed;
+                    break InnerExit::ChannelClosed;
                 }
 
                 if inner_liveness.restart_requested.load(Ordering::Relaxed) {
-                    return InnerExit::RestartRequested;
+                    break InnerExit::RestartRequested;
                 }
-            }
+            };
+            count_lost(&mut cap);
+            exit
         });
 
         // Rescan while capture is busy OR quiet. An added second adapter is a

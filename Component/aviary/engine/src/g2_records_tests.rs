@@ -222,7 +222,7 @@ fn every_vector_frame_received_is_on_disk() {
         assert_eq!(got["node"]["node_id"], "test-node");
         assert_eq!(got["node"]["software_version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(got["ecologee_protocol"], "RemoteID_F3411_22a");
-        assert_eq!(got["ecologee_protocol_version"], "0.3.0");
+        assert_eq!(got["ecologee_protocol_version"], "0.4.0");
         let id = got["identity"]["observation_id"]
             .as_str()
             .unwrap()
@@ -1001,11 +1001,12 @@ fn unfinished_advertisements_are_bounded_and_none_is_lost() {
     for _ in 0..7 {
         offer(64, &[0; 205]);
     }
+    offer(64, &[0; 15]);
     assert_eq!(dir.lines().len(), 1);
-    offer(64, &[0; 205]);
+    offer(64, &[0; 1]);
     assert_eq!(dir.lines().len(), 2);
     let raw = dir.lines()[1]["reception"]["raw_frame_hex"].clone();
-    assert_eq!(raw.as_str().unwrap().len(), 2 * (200 + 7 * 205));
+    assert_eq!(raw.as_str().unwrap().len(), 2 * 1650);
     writer.write_unfinished();
     assert_eq!(dir.lines().len(), 65);
 }
@@ -1026,4 +1027,113 @@ fn todays_signal_strength_is_that_of_the_frame() {
     }));
     let sent = serde_json::to_value(rx.try_recv().unwrap()).unwrap();
     assert_eq!(sent["data"]["signal_rssi_dbm"], -61);
+}
+
+#[test]
+fn frames_the_system_dropped_are_reported_by_radio() {
+    let expected = &expected()["lost_unseen"];
+    let mut total = Total::default();
+    let increase: Vec<u64> = expected["readings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| total.increase(r.as_u64().unwrap() as u32))
+        .collect();
+    assert_eq!(json!(increase), expected["increase"]);
+
+    let dir = Dir::new("unseen");
+    let (tap, mut writer) = prepare(dir.config(), "test-node", Arc::new(TimeTrust::new()), 8);
+    tap.unseen(Radio::Wifi, 0);
+    writer.write_report();
+    assert!(!dir.0.exists(), "a report of nothing");
+    tap.unseen(Radio::Wifi, 4);
+    tap.unseen(Radio::Bluetooth, 2);
+    tap.unseen(Radio::Wifi, 3);
+    writer.write_report();
+    writer.write_report();
+    offer(&monitor(0x50, &data(&vector("bcn-ordinary")[0])), &tap);
+    while let Ok(item) = writer.items.try_recv() {
+        writer.write_item(item);
+    }
+    writer.write_report();
+    let [lost, other] = &dir.lines()[..] else {
+        panic!("{:?}", dir.lines());
+    };
+    let want = &expected["report"];
+    assert_eq!(
+        lost["lost_unseen"],
+        json!([{"radio": "wifi", "count": want["wifi"]}, {"radio": "bluetooth", "count": want["bluetooth"]}])
+    );
+    assert_eq!(lost["counts"], json!([]));
+    assert_eq!(other.get("lost_unseen"), None);
+}
+
+#[test]
+fn the_system_counts_what_a_full_socket_drops() {
+    use std::os::fd::AsRawFd;
+    let receiver = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let to = receiver.local_addr().unwrap();
+    let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let dropped = || crate::rid_ble::dropped(receiver.as_raw_fd()).unwrap();
+    assert_eq!(dropped(), 0);
+    let sent = 2000;
+    for _ in 0..sent {
+        sender.send_to(&[0; 1000], to).unwrap();
+    }
+    receiver.set_nonblocking(true).unwrap();
+    let mut buffer = [0; 1000];
+    let read = std::iter::from_fn(|| receiver.recv(&mut buffer).ok()).count();
+    assert!(read < sent);
+    assert_eq!(dropped() as usize, sent - read);
+
+    // The Bluetooth receiver reports them, once.
+    let dir = Dir::new("socket");
+    let (tap, mut writer) = prepare(dir.config(), "test-node", Arc::new(TimeTrust::new()), 8);
+    let ble = RidBle(
+        crate::node_config::RidBleYaml::absent(),
+        Arc::default(),
+        Arc::default(),
+        Some(tap),
+    );
+    let mut total = Total::default();
+    for _ in 0..2 {
+        ble.count_lost(receiver.as_raw_fd(), &mut total);
+        writer.write_report();
+    }
+    let [report] = &dir.lines()[..] else {
+        panic!("{:?}", dir.lines());
+    };
+    assert_eq!(
+        report["lost_unseen"],
+        json!([{"radio": "bluetooth", "count": sent - read}])
+    );
+}
+
+/// Needs a network of its own: `unshare -rn` runs it as an ordinary user.
+#[test]
+#[ignore = "opens a capture: unshare -rn sh -c 'ip link set lo up; TEST-BINARY --ignored the_capture_library'"]
+fn the_capture_library_counts_what_the_kernel_drops() {
+    let mut cap = pcap::Capture::from_device("lo")
+        .unwrap()
+        .promisc(true)
+        .timeout(100)
+        .open()
+        .unwrap()
+        .setnonblock()
+        .unwrap();
+    let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let sink = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let to = sink.local_addr().unwrap();
+    let sent = 20_000;
+    for _ in 0..sent {
+        sender.send_to(&[0; 1000], to).unwrap();
+    }
+    // The last block of packets is handed over when its 100 ms are up.
+    std::thread::sleep(Duration::from_millis(300));
+    let read = std::iter::from_fn(|| cap.next_packet().ok().map(|_| ())).count();
+    let stat = cap.stats().unwrap();
+    println!("sent {sent}, read {read}, dropped {}", stat.dropped);
+    assert!(stat.dropped > 0);
+    // The kernel offers each loopback packet twice, going out and coming in; the library shows one.
+    assert_eq!(2 * read + stat.dropped as usize, 2 * sent);
 }

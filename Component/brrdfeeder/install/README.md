@@ -87,7 +87,8 @@ It keeps settings, credentials and recordings in `/etc/brrdfeeder`,
 `/var/lib/brrdfeeder`, `/var/lib/brrdfeeder-status` and
 `/var/lib/brrdfeeder-memory`, and a later install uses them again.
 **`sudo brrdfeeder uninstall --purge` deletes those too, and that cannot be
-undone.** It needs no GPS and no network. The Debian packages stay. The unit
+undone.** It needs no GPS and no network. The Debian packages and the locked
+system user `brrd-hostd` stay. The unit
 stays enrolled at the server. If a step fails, correct the cause and run the
 command again. Without the `brrdfeeder` command, as after a failed first
 install or to purge later, use `sudo bash ./brrdfeeder-install.sh uninstall`.

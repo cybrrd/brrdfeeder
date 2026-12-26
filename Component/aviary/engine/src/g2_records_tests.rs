@@ -12,6 +12,9 @@ use serde_json::json;
 use std::collections::HashSet;
 use std::os::unix::fs::PermissionsExt;
 
+#[path = "g2_sending_tests.rs"]
+mod sending;
+
 const VECTORS: &str =
     include_str!("../../cybrrd-rid-protocol/tests/conformance/vectors/transports.jsonl");
 const REMOTE_ID_AD: [u8; 5] = [0x16, 0xFA, 0xFF, 0x0D, 0x01];
@@ -161,7 +164,8 @@ fn vector_event(frame: &Value) -> Vec<u8> {
 
 fn begin(dir: &Dir) -> Tap {
     start(
-        dir.config(),
+        Some(dir.config()),
+        None,
         "test-node",
         Arc::new(TimeTrust::new()),
         place(),
@@ -446,11 +450,11 @@ fn sensor(tap: Option<Tap>) -> RidBle {
 
 /// The rest of the engine's receive path, as main builds it.
 fn pipeline(
-    tx: tokio::sync::mpsc::Sender<cybrrd_rid_protocol::models::NormalizedTelemetry>,
+    tx: impl Into<Option<tokio::sync::mpsc::Sender<cybrrd_rid_protocol::models::NormalizedTelemetry>>>,
     dedup_window_ms: u64,
 ) -> PostParse {
     let context = ForwardContext {
-        tx,
+        tx: tx.into(),
         node: Node {
             id: "test-node".into(),
             location: NodeLocation {
@@ -529,21 +533,6 @@ fn what_is_published_does_not_change() {
     assert!(all > first && first > 0, "{all} and {first} payloads");
     // The recorder did run, and saw more than the older path handed on.
     assert!(finished(&dir, &tap).0.len() > all + first);
-}
-
-#[test]
-fn records_have_no_way_out_but_the_files() {
-    let source = include_str!("g2_records.rs").to_lowercase();
-    for word in [
-        "nats",
-        "publish",
-        "socket",
-        "reqwest",
-        "tcpstream",
-        "telemetry",
-    ] {
-        assert!(!source.contains(word), "{word}");
-    }
 }
 
 #[test]
@@ -659,7 +648,8 @@ fn files_are_private_numbered_and_bounded() {
 fn a_full_queue_is_counted_and_never_waited_for() {
     let dir = Dir::new("queue");
     let (tap, writer) = prepare(
-        dir.config(),
+        Some(dir.config()),
+        None,
         "test-node",
         Arc::new(TimeTrust::new()),
         place(),
@@ -709,7 +699,8 @@ fn a_full_queue_is_counted_and_never_waited_for() {
 fn lost_frames_are_reported_while_running() {
     let dir = Dir::new("interval");
     let (tap, mut writer) = prepare(
-        dir.config(),
+        Some(dir.config()),
+        None,
         "test-node",
         Arc::new(TimeTrust::new()),
         place(),
@@ -860,10 +851,11 @@ fn the_setting_is_off_by_default_and_checked() {
 }
 
 /// Send recordings through the same receive steps. `G2_REPLAY_FROM` holds FLIGHT/UNIT/{wifi,ble}
-/// folders; the files go to `G2_REPLAY_TO`. Both are private, so only counts are shown.
-#[test]
+/// folders; the files go to `G2_REPLAY_TO`. Both are private, so only counts are shown. With
+/// `G2_REPLAY_SERVER` the records are also sent to that NATS server, by way of a disk buffer.
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs private recordings"]
-fn recordings_replayed() {
+async fn recordings_replayed() {
     let folder = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
     let list = |path: PathBuf| -> Vec<PathBuf> {
         let Ok(found) = fs::read_dir(path) else {
@@ -874,6 +866,9 @@ fn recordings_replayed() {
         paths
     };
     let to = folder("G2_REPLAY_TO");
+    let server = std::env::var("G2_REPLAY_SERVER").ok().map(|url| {
+        crate::nats_publisher::tests::Fixture::new(crate::outage_spool::DEFAULT_CAP).at(url)
+    });
     let raw = |path: PathBuf| {
         let mut files = list(path);
         files.retain(|f| f.file_name().unwrap().to_string_lossy().starts_with("raw-"));
@@ -890,7 +885,17 @@ fn recordings_replayed() {
                 max_bytes: 4 * 1024 * 1024, // Small enough to rotate, large enough to lose none.
                 max_files: 16,
             };
-            let tap = start(cfg, "replay", Arc::new(TimeTrust::new()), place()).unwrap();
+            let sender = server
+                .as_ref()
+                .map(|(f, handle)| G2Sender::new(handle.clone(), f.counters.clone(), "replay"));
+            let tap = start(
+                Some(cfg),
+                sender,
+                "replay",
+                Arc::new(TimeTrust::new()),
+                place(),
+            )
+            .unwrap();
             let sensor = sensor(Some(tap.clone()));
             let (tx, _rx) = tokio::sync::mpsc::channel(1);
             let mut pipeline = pipeline(tx, 1000);
@@ -935,6 +940,12 @@ fn recordings_replayed() {
             );
         }
     }
+    if let Some((f, handle)) = server {
+        let left = || handle.status.spool_bytes.load(Ordering::Relaxed);
+        crate::nats_publisher::tests::until(|| left() == 0, 60).await;
+        assert!(f.counters.loss.lock().unwrap().gaps().is_empty());
+        assert_eq!(f.counters.drain(), (0, 0, 0, 0));
+    }
 }
 
 /// A full nine-message pack, as Bluetooth 5 carries it: longer than any one report can hold.
@@ -969,7 +980,8 @@ fn pieces_of_one_advertisement_are_joined() {
     for case in cases {
         let dir = Dir::new("split");
         let (tap, mut writer) = prepare(
-            dir.config(),
+            Some(dir.config()),
+            None,
             "test-node",
             Arc::new(TimeTrust::new()),
             place(),
@@ -1031,7 +1043,8 @@ fn pieces_of_one_advertisement_are_joined() {
 fn unfinished_advertisements_are_bounded_and_none_is_lost() {
     let dir = Dir::new("bounded");
     let (tap, mut writer) = prepare(
-        dir.config(),
+        Some(dir.config()),
+        None,
         "test-node",
         Arc::new(TimeTrust::new()),
         place(),
@@ -1097,7 +1110,8 @@ fn frames_the_system_dropped_are_reported_by_radio() {
 
     let dir = Dir::new("unseen");
     let (tap, mut writer) = prepare(
-        dir.config(),
+        Some(dir.config()),
+        None,
         "test-node",
         Arc::new(TimeTrust::new()),
         place(),
@@ -1149,7 +1163,8 @@ fn the_system_counts_what_a_full_socket_drops() {
     // The Bluetooth receiver reports them, once.
     let dir = Dir::new("socket");
     let (tap, mut writer) = prepare(
-        dir.config(),
+        Some(dir.config()),
+        None,
         "test-node",
         Arc::new(TimeTrust::new()),
         place(),
@@ -1261,7 +1276,7 @@ fn the_position_in_a_record_is_the_one_at_reception() {
     let place = place();
     let gps = Arc::clone(&place.gps);
     let trust = Arc::new(TimeTrust::new());
-    let (tap, mut writer) = prepare(dir.config(), "test-node", trust, place, 8);
+    let (tap, mut writer) = prepare(Some(dir.config()), None, "test-node", trust, place, 8);
     let packet = monitor(0, &data(&vector("bcn-ordinary")[0]));
     let event = vector_event(&vector("bt5-ordinary")[0]);
     offer(&packet, &tap);

@@ -156,6 +156,10 @@ The receiver's position in each record comes from the settings already read and 
 the GPS sensor's last fix in memory. No file is opened or named, and the projected
 path set is identical.
 
+Sending the same records (`backhaul.remote_id_format: g2`) adds no file and no
+path: they go to S/outage, through the writer that already holds the present
+records.
+
 ## Helper 5 qualification tools (0.9.1 candidate)
 
 The helper target/diagnostic changes alter string expressions but introduce no

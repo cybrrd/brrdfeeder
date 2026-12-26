@@ -185,9 +185,22 @@ pub struct HunterYaml {
     pub jitter_seed: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteIdFormat {
+    /// The decoded fields, at most one a second from each aircraft.
+    #[default]
+    G0,
+    /// The raw frame and every decoded field, for every frame.
+    G2,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackhaulYaml {
+    /// Which record of a Remote ID frame is sent. One or the other, never both.
+    #[serde(default)]
+    pub remote_id_format: RemoteIdFormat,
     #[serde(default)]
     pub outage_spool: crate::outage_spool::Config,
     /// Legacy override is ignored; the engine derives its subject.
@@ -1264,6 +1277,30 @@ mod yaml_migration_tests {
                 Some(expected)
             );
         }
+    }
+
+    #[test]
+    fn remote_id_format_is_g0_unless_g2_is_named() {
+        use crate::node_config::RemoteIdFormat;
+        let valid = include_str!("../tests/fixtures/config-compat/installer-native.yaml");
+        let with = |value: &str| {
+            load_text(&valid.replace(
+                "\nbackhaul:\n",
+                &format!("\nbackhaul:\n  remote_id_format: {value}\n"),
+            ))
+        };
+        let format = |c: EngineConfig| c.backhaul.remote_id_format;
+        assert_eq!(format(load_text(valid).unwrap()), RemoteIdFormat::G0);
+        for (value, expected) in [("g0", RemoteIdFormat::G0), ("g2", RemoteIdFormat::G2)] {
+            assert_eq!(format(with(value).unwrap()), expected);
+        }
+        for value in [
+            "G2", "g1", "g3", "both", "[g0, g2]", "", "null", "2", "true",
+        ] {
+            assert!(with(value).is_err(), "accepted {value:?}");
+        }
+        let error = with("both").err().unwrap().to_string();
+        assert!(error.contains("both") && error.contains("g2"), "{error}");
     }
 
     #[test]

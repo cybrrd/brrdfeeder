@@ -32,6 +32,51 @@ use tokio::sync::mpsc;
 /// Telemetry subject prefix; full subject is `<prefix>.<node_id>`.
 const TELEMETRY_SUBJECT_PREFIX: &str = "cybrrd.telemetry.frame.rid";
 
+fn subject(node_id: &str) -> String {
+    format!("{TELEMETRY_SUBJECT_PREFIX}.{node_id}")
+}
+
+/// Sends G2 records the way the pump below sends G0. For use from a thread outside the runtime.
+pub struct G2Sender {
+    handle: NatsHandle,
+    counters: DropCounters,
+    runtime: tokio::runtime::Handle,
+    subject: String,
+}
+
+impl G2Sender {
+    /// Must be called on the runtime that is to do the sending.
+    pub fn new(handle: NatsHandle, counters: DropCounters, node_id: &str) -> Self {
+        Self {
+            handle,
+            counters,
+            runtime: tokio::runtime::Handle::current(),
+            subject: subject(node_id),
+        }
+    }
+
+    /// Returns once the record is safe on disk, or refused and counted as lost.
+    pub fn send(&self, record: &serde_json::Value, received_at_us: u64) {
+        let sent = self.handle.publish_captured_at(
+            self.subject.clone(),
+            record.to_string().into_bytes(),
+            received_at_us / 1000,
+        );
+        self.runtime.block_on(sent);
+    }
+
+    /// A frame reached the queue, or found it full.
+    pub fn queued(&self, accepted: bool, received_at_us: u64) {
+        let boundary = crate::telemetry_loss::Boundary::CaptureBackhaul;
+        if accepted {
+            self.counters.resumed(boundary);
+        } else {
+            self.counters.buffer_full.fetch_add(1, Ordering::Relaxed);
+            self.counters.record_loss(boundary, received_at_us / 1000);
+        }
+    }
+}
+
 /// Drain captured frames and publish them onto the shared supervised connection.
 /// Returns when the capture channel closes (clean shutdown).
 pub async fn run_telemetry_pump(
@@ -41,7 +86,7 @@ pub async fn run_telemetry_pump(
 ) {
     println!("[backhaul] telemetry pump starting (publishing via multiplexed NATS supervisor)");
     while let Some(frame) = rx.recv().await {
-        let subject = format!("{}.{}", TELEMETRY_SUBJECT_PREFIX, frame.node.id);
+        let subject = subject(&frame.node.id);
         match serde_json::to_vec(&frame) {
             Ok(bytes) => {
                 let _ = handle.publish(subject, bytes).await;

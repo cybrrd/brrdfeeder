@@ -93,15 +93,28 @@ impl NatsHandle {
         ok
     }
     pub async fn publish(&self, subject: String, payload: Vec<u8>) -> bool {
-        self.enqueue(subject, payload, false).await
+        self.enqueue(Outbound::new(subject, payload), false).await
     }
     /// Audit retries retain their own window. A refused attempt is not another
     /// dropped observation and must not recursively create more audit loss.
     pub async fn publish_retained(&self, subject: String, payload: Vec<u8>) -> bool {
-        self.enqueue(subject, payload, true).await
+        self.enqueue(Outbound::new(subject, payload), true).await
     }
-    async fn enqueue(&self, subject: String, payload: Vec<u8>, retained_by_caller: bool) -> bool {
-        let message = Outbound::new(subject, payload);
+    /// For a payload that does not hold its capture time as `timestamp_utc`.
+    pub async fn publish_captured_at(
+        &self,
+        subject: String,
+        payload: Vec<u8>,
+        capture_ms: u64,
+    ) -> bool {
+        let message = Outbound {
+            subject,
+            payload: payload.into(),
+            capture_ms,
+        };
+        self.enqueue(message, false).await
+    }
+    async fn enqueue(&self, message: Outbound, retained_by_caller: bool) -> bool {
         let capture_ms = message.capture_ms;
         let (accepted, receipt) = oneshot::channel();
         if self

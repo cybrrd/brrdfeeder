@@ -186,6 +186,7 @@ mod tests {
             hdop: 0.9,
             fix_at_ms: at,
             gps_utc_ms: Some(at),
+            altitude_reported: true,
         }
     }
 

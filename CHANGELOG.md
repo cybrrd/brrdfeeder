@@ -11,7 +11,8 @@
 - `capture.g2_records` (off by default) keeps complete local records of Remote ID
   frames, now also of Bluetooth advertisements that the controller split or cut.
   Frames that the operating system dropped before the engine could read them are
-  counted there too. Nothing is sent.
+  counted there too. Every record says where the receiver was, from GPS or its
+  settings. Nothing is sent.
 
 ## 0.9.1 — Unreleased candidate
 

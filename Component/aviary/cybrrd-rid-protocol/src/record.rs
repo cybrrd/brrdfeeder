@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 pub const PROTOCOL: &str = "RemoteID_F3411_22a";
 /// The version of the record format these records conform to.
-pub const PROTOCOL_VERSION: &str = "0.4.0";
+pub const PROTOCOL_VERSION: &str = "0.5.0";
 
 const HOUR_US: i64 = 3_600_000_000;
 /// 128 addresses with 16 ID types each: as many as [`BluetoothDecoder`] can hold.
@@ -97,8 +97,30 @@ pub struct Channel {
     pub source: ChannelSource,
 }
 
+/// Where the receiver was. An absent value was not reported.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReceiverPosition {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub altitude_m: Option<f32>,
+    pub source: ReceiverPositionSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReceiverPositionSource {
+    /// The position in the receiver's settings. When it was measured is not known.
+    Configured,
+    Gps {
+        /// Microseconds since 1970, UTC, by the receiver's clock.
+        measured_at_us: u64,
+        fix_quality: u8,
+        satellites: Option<u8>,
+        hdop: Option<f32>,
+    },
+}
+
 /// The receiver's evidence for one frame. An absent value was not reported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Reception {
     /// Microseconds since 1970, UTC, by the receiver's clock.
     pub received_at_us: u64,
@@ -110,6 +132,7 @@ pub struct Reception {
     pub rssi_dbm: Option<i32>,
     pub channel: Option<Channel>,
     pub data_rate_kbps: Option<u32>,
+    pub position: ReceiverPosition,
 }
 
 struct Earlier {
@@ -467,6 +490,29 @@ fn put(object: &mut Value, key: &str, value: Option<impl Into<Value>>) {
     }
 }
 
+fn position_value(p: &ReceiverPosition) -> Value {
+    // As the shortest decimal that names the value: 320.1, not 320.1000061035156.
+    let decimal = |v: f32| v.to_string().parse::<f64>().ok().filter(|v| v.is_finite());
+    let mut value = json!({"latitude": p.latitude, "longitude": p.longitude});
+    put(&mut value, "altitude_m", p.altitude_m.and_then(decimal));
+    match p.source {
+        ReceiverPositionSource::Configured => value["source"] = "configured".into(),
+        ReceiverPositionSource::Gps {
+            measured_at_us,
+            fix_quality,
+            satellites,
+            hdop,
+        } => {
+            value["source"] = "gps".into();
+            value["measured_at_utc"] = utc(measured_at_us).into();
+            value["fix_quality"] = fix_quality.into();
+            put(&mut value, "satellites", satellites);
+            put(&mut value, "hdop", hdop.and_then(decimal));
+        }
+    }
+    value
+}
+
 fn reception_value(transport: Transport, r: &Reception, o: &Observation<'_>) -> Value {
     // This beacon is part of NAN, though the frame that carries it is an ordinary one.
     let transport = match o.envelope {
@@ -484,6 +530,7 @@ fn reception_value(transport: Transport, r: &Reception, o: &Observation<'_>) -> 
         "clock_source": r.clock_source,
         "transport": transport.name(),
         "raw_frame_hex": hex(o.raw),
+        "receiver_position": position_value(&r.position),
     });
     put(&mut value, "rssi_dbm", r.rssi_dbm);
     put(&mut value, "data_rate_kbps", r.data_rate_kbps);

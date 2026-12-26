@@ -7,6 +7,7 @@ use crate::capture::{self, ForwardContext, PostParse};
 use crate::g2_input::extended_report;
 use crate::rid_ble::RidBle;
 use cybrrd_rid_protocol::models::{Node, NodeLocation};
+use cybrrd_rid_protocol::record::ReceiverPosition;
 use serde_json::json;
 use std::collections::HashSet;
 use std::os::unix::fs::PermissionsExt;
@@ -17,6 +18,23 @@ const REMOTE_ID_AD: [u8; 5] = [0x16, 0xFA, 0xFF, 0x0D, 0x01];
 
 fn expected() -> Value {
     serde_json::from_str(include_str!("../tests/fixtures/g2-records/expected.json")).unwrap()
+}
+
+fn place() -> Place {
+    let settings = &expected()["receiver_position"]["configured"];
+    Place {
+        settings: NodeLocation {
+            lat: settings["latitude"].as_f64().unwrap(),
+            lon: settings["longitude"].as_f64().unwrap(),
+            alt_m: settings["altitude_m"].as_f64().unwrap() as f32,
+            position_source: None,
+        },
+        gps: Arc::default(),
+    }
+}
+
+fn settings() -> ReceiverPosition {
+    receiver_position(&place().settings, None, UNIX_EPOCH)
 }
 
 struct Dir(PathBuf);
@@ -142,7 +160,13 @@ fn vector_event(frame: &Value) -> Vec<u8> {
 }
 
 fn begin(dir: &Dir) -> Tap {
-    start(dir.config(), "test-node", Arc::new(TimeTrust::new())).unwrap()
+    start(
+        dir.config(),
+        "test-node",
+        Arc::new(TimeTrust::new()),
+        place(),
+    )
+    .unwrap()
 }
 
 /// The records and the drop reports in the files, once the writer is done.
@@ -185,7 +209,13 @@ fn every_vector_frame_received_is_on_disk() {
     let mut direct = Recorder::new("test-node", env!("CARGO_PKG_VERSION"), || [0; 16]);
     let mut want = Vec::new();
     // Evidence for the direct recorder. What differs by moment is compared on its own below.
-    let base = reception(before, Duration::ZERO, &TimeTrust::new(), Some(false));
+    let base = reception(
+        before,
+        Duration::ZERO,
+        &TimeTrust::new(),
+        Some(false),
+        settings(),
+    );
     for (id, count) in expected["vectors"]["wifi"].as_object().unwrap() {
         for frame in vector(id) {
             let packet = monitor(0, &data(&frame));
@@ -222,7 +252,7 @@ fn every_vector_frame_received_is_on_disk() {
         assert_eq!(got["node"]["node_id"], "test-node");
         assert_eq!(got["node"]["software_version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(got["ecologee_protocol"], "RemoteID_F3411_22a");
-        assert_eq!(got["ecologee_protocol_version"], "0.4.0");
+        assert_eq!(got["ecologee_protocol_version"], "0.5.0");
         let id = got["identity"]["observation_id"]
             .as_str()
             .unwrap()
@@ -628,7 +658,13 @@ fn files_are_private_numbered_and_bounded() {
 #[test]
 fn a_full_queue_is_counted_and_never_waited_for() {
     let dir = Dir::new("queue");
-    let (tap, writer) = prepare(dir.config(), "test-node", Arc::new(TimeTrust::new()), 2);
+    let (tap, writer) = prepare(
+        dir.config(),
+        "test-node",
+        Arc::new(TimeTrust::new()),
+        place(),
+        2,
+    );
     let beacon = monitor(0, &data(&vector("bcn-ordinary")[0]));
     let nan = monitor(0, &data(&vector("nan-ordinary")[0]));
     let coded = vector_event(&vector("bt5-ordinary")[0]);
@@ -672,7 +708,13 @@ fn a_full_queue_is_counted_and_never_waited_for() {
 #[test]
 fn lost_frames_are_reported_while_running() {
     let dir = Dir::new("interval");
-    let (tap, mut writer) = prepare(dir.config(), "test-node", Arc::new(TimeTrust::new()), 8);
+    let (tap, mut writer) = prepare(
+        dir.config(),
+        "test-node",
+        Arc::new(TimeTrust::new()),
+        place(),
+        8,
+    );
     writer.report_every = Duration::from_millis(50);
     std::thread::spawn(move || writer.run());
     offer(&monitor(0x50, &data(&vector("bcn-ordinary")[0])), &tap);
@@ -848,7 +890,7 @@ fn recordings_replayed() {
                 max_bytes: 4 * 1024 * 1024, // Small enough to rotate, large enough to lose none.
                 max_files: 16,
             };
-            let tap = start(cfg, "replay", Arc::new(TimeTrust::new())).unwrap();
+            let tap = start(cfg, "replay", Arc::new(TimeTrust::new()), place()).unwrap();
             let sensor = sensor(Some(tap.clone()));
             let (tx, _rx) = tokio::sync::mpsc::channel(1);
             let mut pipeline = pipeline(tx, 1000);
@@ -926,7 +968,13 @@ fn pieces_of_one_advertisement_are_joined() {
     let n = |v: &Value| v.as_u64().unwrap();
     for case in cases {
         let dir = Dir::new("split");
-        let (tap, mut writer) = prepare(dir.config(), "test-node", Arc::new(TimeTrust::new()), 8);
+        let (tap, mut writer) = prepare(
+            dir.config(),
+            "test-node",
+            Arc::new(TimeTrust::new()),
+            place(),
+            8,
+        );
         let second = Duration::from_secs(1);
         for (i, p) in case["pieces"].as_array().unwrap().iter().enumerate() {
             let bytes = &pack[n(&p[2]) as usize..n(&p[3]) as usize];
@@ -982,7 +1030,13 @@ fn pieces_of_one_advertisement_are_joined() {
 #[test]
 fn unfinished_advertisements_are_bounded_and_none_is_lost() {
     let dir = Dir::new("bounded");
-    let (tap, mut writer) = prepare(dir.config(), "test-node", Arc::new(TimeTrust::new()), 8);
+    let (tap, mut writer) = prepare(
+        dir.config(),
+        "test-node",
+        Arc::new(TimeTrust::new()),
+        place(),
+        8,
+    );
     let pack = full_pack();
     let mut offer = |sender: u8, bytes: &[u8]| {
         let mut report = piece("a", 1, -70, bytes);
@@ -1042,7 +1096,13 @@ fn frames_the_system_dropped_are_reported_by_radio() {
     assert_eq!(json!(increase), expected["increase"]);
 
     let dir = Dir::new("unseen");
-    let (tap, mut writer) = prepare(dir.config(), "test-node", Arc::new(TimeTrust::new()), 8);
+    let (tap, mut writer) = prepare(
+        dir.config(),
+        "test-node",
+        Arc::new(TimeTrust::new()),
+        place(),
+        8,
+    );
     tap.unseen(Radio::Wifi, 0);
     writer.write_report();
     assert!(!dir.0.exists(), "a report of nothing");
@@ -1088,7 +1148,13 @@ fn the_system_counts_what_a_full_socket_drops() {
 
     // The Bluetooth receiver reports them, once.
     let dir = Dir::new("socket");
-    let (tap, mut writer) = prepare(dir.config(), "test-node", Arc::new(TimeTrust::new()), 8);
+    let (tap, mut writer) = prepare(
+        dir.config(),
+        "test-node",
+        Arc::new(TimeTrust::new()),
+        place(),
+        8,
+    );
     let ble = RidBle(
         crate::node_config::RidBleYaml::absent(),
         Arc::default(),
@@ -1136,4 +1202,86 @@ fn the_capture_library_counts_what_the_kernel_drops() {
     assert!(stat.dropped > 0);
     // The kernel offers each loopback packet twice, going out and coming in; the library shows one.
     assert_eq!(2 * read + stat.dropped as usize, 2 * sent);
+}
+
+/// The fix of the expected results, as the GPS sensor gives it, without what it did not get.
+fn fix(measured_at_ms: i64, not_reported: &[Value]) -> GpsFix {
+    let fix = &expected()["receiver_position"]["fix"];
+    let value = |key: &str| {
+        let missing = not_reported.iter().any(|k| k == key);
+        if missing {
+            0.0
+        } else {
+            fix[key].as_f64().unwrap()
+        }
+    };
+    GpsFix {
+        lat: value("latitude"),
+        lon: value("longitude"),
+        alt_m: value("altitude_m") as f32,
+        fix_quality: value("fix_quality") as u8,
+        sat_count: value("satellites") as u8,
+        hdop: value("hdop") as f32,
+        fix_at_ms: measured_at_ms,
+        gps_utc_ms: None,
+        altitude_reported: value("altitude_m") != 0.0,
+    }
+}
+
+#[test]
+fn a_record_says_where_the_receiver_was() {
+    let expected = &expected()["receiver_position"];
+    let measured = expected["fix"]["measured_at_ms"].as_i64().unwrap();
+    let cases = expected["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 6);
+    let mut recorder = Recorder::new("test-node", "0", || [0; 16]);
+    let frame = data(&vector("bcn-ordinary")[0]);
+    for case in cases {
+        let nothing = Vec::new();
+        let not_reported = case["not_reported"].as_array().unwrap_or(&nothing);
+        let fix = case["age_ms"].as_i64().map(|_| fix(measured, not_reported));
+        let at = measured + case["age_ms"].as_i64().unwrap_or_default();
+        let at = UNIX_EPOCH + Duration::from_millis(at as u64);
+        let position = receiver_position(&place().settings, fix.as_ref(), at);
+        let r = reception(at, Duration::ZERO, &TimeTrust::new(), None, position);
+        let source = case["source"].as_str().unwrap();
+        let mut want = expected[format!("{source}_record")].clone();
+        for key in not_reported {
+            want.as_object_mut().unwrap().remove(key.as_str().unwrap());
+        }
+        let got = &recorder.wifi(&frame, &r)[0]["reception"]["receiver_position"];
+        assert_eq!(*got, want, "{case}");
+    }
+}
+
+#[test]
+fn the_position_in_a_record_is_the_one_at_reception() {
+    let expected = &expected()["receiver_position"];
+    let dir = Dir::new("position");
+    let place = place();
+    let gps = Arc::clone(&place.gps);
+    let trust = Arc::new(TimeTrust::new());
+    let (tap, mut writer) = prepare(dir.config(), "test-node", trust, place, 8);
+    let packet = monitor(0, &data(&vector("bcn-ordinary")[0]));
+    let event = vector_event(&vector("bt5-ordinary")[0]);
+    offer(&packet, &tap);
+    let now = micros(SystemTime::now()) as i64 / 1000;
+    gps.store(Arc::new(Some(fix(now, &[]))));
+    tap.bluetooth(&event);
+    offer(&packet, &tap);
+    gps.store(Arc::new(Some(fix(now - 60_000, &[]))));
+    tap.bluetooth(&event);
+    while let Ok(item) = writer.items.try_recv() {
+        writer.write_item(item);
+    }
+    let sources: Vec<Value> = dir
+        .lines()
+        .iter()
+        .map(|r| r["reception"]["receiver_position"]["source"].clone())
+        .collect();
+    assert_eq!(sources, ["configured", "gps", "gps", "configured"]);
+    assert_eq!(
+        dir.lines()[0]["reception"]["receiver_position"],
+        expected["configured_record"]
+    );
 }

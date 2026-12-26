@@ -5,7 +5,10 @@
 #![allow(dead_code)] // Each user of this file needs a different part of it.
 
 use cybrrd_rid_protocol::observation::{AddressType, Controller, EventType, Phy};
-use cybrrd_rid_protocol::record::{Channel, ChannelSource, ClockTrust, Reception, Recorder};
+use cybrrd_rid_protocol::record::{
+    Channel, ChannelSource, ClockTrust, ReceiverPosition, ReceiverPositionSource, Reception,
+    Recorder,
+};
 use serde_json::Value;
 
 pub const NODE: &str = "test-node";
@@ -50,8 +53,29 @@ pub fn reception(n: u64) -> Reception {
         rssi_dbm: Some(-60),
         channel: None,
         data_rate_kbps: None,
+        position: SETTINGS,
     }
 }
+
+/// A made-up place.
+pub const SETTINGS: ReceiverPosition = ReceiverPosition {
+    latitude: 40.5,
+    longitude: -95.25,
+    altitude_m: Some(320.1),
+    source: ReceiverPositionSource::Configured,
+};
+
+pub const FIX: ReceiverPosition = ReceiverPosition {
+    latitude: 41.125,
+    longitude: -96.75,
+    altitude_m: Some(301.3),
+    source: ReceiverPositionSource::Gps {
+        measured_at_us: RECEIVED_US - 900_000,
+        fix_quality: 1,
+        satellites: Some(9),
+        hdop: Some(0.9),
+    },
+};
 
 pub const CHANNEL_6: Channel = Channel {
     number: Some(6),

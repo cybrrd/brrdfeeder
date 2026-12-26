@@ -1182,6 +1182,7 @@ mod tests {
             hdop: 1.27,
             fix_at_ms: 1_700_000_000_000,
             gps_utc_ms: Some(1_700_000_000_000),
+            altitude_reported: true,
         };
         let latest = Arc::new(ArcSwap::from_pointee(Some(fix)));
         let v = build_gps_vitals(Some(&health), Some(&latest)).expect("expected Some");

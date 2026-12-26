@@ -5,9 +5,15 @@
 //! Used only by [`crate::g2_records`], which writes to local files. Nothing here is sent. See
 //! `cybrrd_rid_protocol::record`.
 
+use crate::capture::GPS_FIX_FRESH_THRESHOLD_MS;
 use crate::clock_discipline::TimeTrust;
+use crate::sensor_gps::GpsFix;
+use cybrrd_rid_protocol::models::NodeLocation;
 use cybrrd_rid_protocol::observation::{AddressType, Controller, EventType, Phy};
-use cybrrd_rid_protocol::record::{Channel, ChannelSource, ClockTrust, Reception, Transport};
+use cybrrd_rid_protocol::record::{
+    Channel, ChannelSource, ClockTrust, ReceiverPosition, ReceiverPositionSource, Reception,
+    Transport,
+};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Does the kernel say a time service keeps the clock synchronised? `None` when it does not answer.
@@ -31,6 +37,37 @@ fn synchronised(result: libc::c_int, max_error_us: libc::c_long) -> Option<bool>
     (result != -1).then_some(max_error_us < LIMIT_US)
 }
 
+/// Where the receiver was at `received`: the GPS fix while it is as fresh as the published record asks,
+/// or else the position in the settings.
+pub fn receiver_position(
+    settings: &NodeLocation,
+    fix: Option<&GpsFix>,
+    received: SystemTime,
+) -> ReceiverPosition {
+    let now = received.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let now_ms = now.as_millis() as i64;
+    match fix.filter(|fix| now_ms - fix.fix_at_ms <= GPS_FIX_FRESH_THRESHOLD_MS) {
+        Some(fix) => ReceiverPosition {
+            latitude: fix.lat,
+            longitude: fix.lon,
+            altitude_m: fix.altitude_reported.then_some(fix.alt_m),
+            source: ReceiverPositionSource::Gps {
+                measured_at_us: u64::try_from(fix.fix_at_ms).unwrap_or_default() * 1000,
+                fix_quality: fix.fix_quality,
+                // The GPS sensor gives zero for a value it did not get.
+                satellites: Some(fix.sat_count).filter(|n| *n > 0),
+                hdop: Some(fix.hdop).filter(|h| *h > 0.0),
+            },
+        },
+        None => ReceiverPosition {
+            latitude: settings.lat,
+            longitude: settings.lon,
+            altitude_m: Some(settings.alt_m),
+            source: ReceiverPositionSource::Configured,
+        },
+    }
+}
+
 /// The two clocks, read at capture. `monotonic` counts from the start of the recorder, and `kernel`
 /// is [`kernel_synchronised`].
 pub fn reception(
@@ -38,6 +75,7 @@ pub fn reception(
     monotonic: Duration,
     gps: &TimeTrust,
     kernel: Option<bool>,
+    position: ReceiverPosition,
 ) -> Reception {
     // This judges the record's clock only. What the engine reports about its clock is unchanged.
     let (clock_trust, clock_source) = match (gps.is_trusted(), kernel) {
@@ -55,6 +93,7 @@ pub fn reception(
         rssi_dbm: None,
         channel: None,
         data_rate_kbps: None,
+        position,
     }
 }
 
@@ -433,8 +472,16 @@ mod tests {
             Duration::from_nanos(7),
             &TimeTrust::new(),
             Some(false),
+            SETTINGS,
         )
     }
+
+    const SETTINGS: ReceiverPosition = ReceiverPosition {
+        latitude: 40.5,
+        longitude: -95.25,
+        altitude_m: Some(320.1),
+        source: ReceiverPositionSource::Configured,
+    };
 
     /// Radiotap header with flags, rate, channel and antenna signal.
     fn packet(flags: u8, rate: u8, mhz: u16, dbm: i8, frame: &[u8]) -> Vec<u8> {
@@ -465,6 +512,7 @@ mod tests {
                 "transport": "wifi_beacon", "rssi_dbm": -61, "channel": 6, "frequency_mhz": 2437,
                 "channel_source": "radiotap", "band": "2.4GHz", "data_rate_kbps": 5500,
                 "raw_frame_hex": hex::encode(&frame),
+                "receiver_position": {"source": "configured", "latitude": 40.5, "longitude": -95.25, "altitude_m": 320.1},
             })
         );
     }
@@ -554,7 +602,7 @@ mod tests {
         for case in cases {
             let gps = if case["gps"] == true { &set } else { &unset };
             let kernel = case["kernel"].as_bool();
-            let r = reception(SystemTime::now(), Duration::ZERO, gps, kernel);
+            let r = reception(SystemTime::now(), Duration::ZERO, gps, kernel, SETTINGS);
             let trust = match r.clock_trust {
                 ClockTrust::Trusted => "trusted",
                 ClockTrust::Untrusted => "untrusted",

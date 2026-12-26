@@ -12,7 +12,9 @@ use cybrrd_rid_protocol::ble::{BleDecoder, BleMeta, BlePhy};
 use cybrrd_rid_protocol::observation::{
     observe_bluetooth, observe_wifi, BluetoothDecoder, Controller, EventType, Phy,
 };
-use cybrrd_rid_protocol::record::{ClockTrust, Reception, Recorder};
+use cybrrd_rid_protocol::record::{
+    ClockTrust, ReceiverPosition, ReceiverPositionSource, Reception, Recorder,
+};
 use cybrrd_rid_protocol::router::ingest_frame;
 use proptest::prelude::*;
 use serde_json::Value;
@@ -107,9 +109,14 @@ fn evidence() -> impl Strategy<Value = Reception> {
         any::<u64>(),
         any::<bool>(),
         any::<Option<i32>>(),
+        (
+            any::<[f64; 2]>(),
+            any::<Option<f32>>(),
+            any::<Option<u64>>(),
+        ),
     )
         .prop_map(
-            |(received_at_us, monotonic_ns, trusted, rssi_dbm)| Reception {
+            |(received_at_us, monotonic_ns, trusted, rssi_dbm, (place, number, fix))| Reception {
                 received_at_us,
                 monotonic_ns,
                 clock_trust: if trusted {
@@ -121,6 +128,20 @@ fn evidence() -> impl Strategy<Value = Reception> {
                 rssi_dbm,
                 channel: None,
                 data_rate_kbps: None,
+                position: ReceiverPosition {
+                    latitude: place[0],
+                    longitude: place[1],
+                    altitude_m: number,
+                    source: match fix {
+                        Some(us) => ReceiverPositionSource::Gps {
+                            measured_at_us: us % LAST_US,
+                            fix_quality: us as u8,
+                            satellites: None,
+                            hdop: number,
+                        },
+                        None => ReceiverPositionSource::Configured,
+                    },
+                },
             },
         )
 }

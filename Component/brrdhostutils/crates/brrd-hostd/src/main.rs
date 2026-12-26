@@ -15,6 +15,10 @@ use signal_hook::{
 use std::path::Path;
 use std::{path::PathBuf, sync::mpsc, thread, time::Duration};
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let mut args = std::env::args_os().skip(1);
     let path = PathBuf::from(args.next().ok_or("usage: brrd-hostd STORE")?);
     if args.next().is_some() {

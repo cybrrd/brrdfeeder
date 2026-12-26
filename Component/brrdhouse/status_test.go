@@ -421,3 +421,20 @@ func TestSanitizeKeepsDisplayedText(t *testing.T) {
 		t.Fatalf("sanitize changed displayed text: %q", got)
 	}
 }
+
+func TestLocalModeIsNotAConnectionFailure(t *testing.T) {
+	c, p := testConsole(t)
+	fixture(t, p, time.Second, 30, false)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.NewReplacer(`"nats_state":"connected"`, `"nats_state":"disabled"`, `"fix_quality":1`, `"fix_quality":0`).Replace(string(b))
+	if err := os.WriteFile(p, []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	got := render(c, "/").Body.String()
+	if !strings.Contains(got, "Cloud upload off") || strings.Contains(got, "not connected to the messaging service") || strings.Contains(got, "GPS has no confirmed fix.") {
+		t.Fatal("local mode must not request network or GPS repair")
+	}
+}

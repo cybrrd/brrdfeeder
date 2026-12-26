@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory(prefix='brrd-memory-mutants-') as folder:
         for source in (HERE / 'host-memory.py', HERE / 'test_memory.py',
                        HERE.parent / 'quadlet/brrdfeeder-engine.container',
                        ROOT / 'Component/aviary/tools/check-quadlet-cidfile.py',
-                       ROOT / 'Component/brrdfeeder/install/brrdfeeder-install.sh'):
+                       ROOT / 'Component/brrdfeeder/install/activate.sh'):
             dest = project / source.relative_to(ROOT)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest)

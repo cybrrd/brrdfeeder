@@ -446,7 +446,7 @@ fn the_receiver_evidence_is_written_as_given() {
     );
     // A fix has its time and quality. A value that is no number is left out.
     let fix = Reception {
-        position: support::FIX,
+        position: Some(support::FIX),
         ..reception(0)
     };
     let mut want = json!({
@@ -457,15 +457,22 @@ fn the_receiver_evidence_is_written_as_given() {
     let r = recorder().wifi(&raw, &fix)[0]["reception"]["receiver_position"].clone();
     assert_eq!(r, want);
     let bad = Reception {
-        position: ReceiverPosition {
+        position: Some(ReceiverPosition {
             altitude_m: Some(f32::NAN),
             ..support::FIX
-        },
+        }),
         ..fix
     };
     want.as_object_mut().expect("object").remove("altitude_m");
     let r = recorder().wifi(&raw, &bad)[0]["reception"]["receiver_position"].clone();
     assert_eq!(r, want);
+    // A place that is not known is said to be so. It has no coordinates, least of all zeros.
+    let nowhere = Reception {
+        position: None,
+        ..fix
+    };
+    let r = recorder().wifi(&raw, &nowhere)[0]["reception"]["receiver_position"].clone();
+    assert_eq!(r, json!({"source": "unknown"}));
     assert_eq!(
         recorder().wifi(&raw, &untrusted())[0]["reception"]["clock_trust"],
         "untrusted"

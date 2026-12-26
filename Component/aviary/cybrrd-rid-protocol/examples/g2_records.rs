@@ -142,7 +142,7 @@ fn unusual(transports: &str) {
                 (ClockTrust::Unknown, "system"),
             ] {
                 let r = Reception {
-                    position: support::FIX,
+                    position: (clock_trust != ClockTrust::Unknown).then_some(support::FIX),
                     clock_trust,
                     clock_source,
                     channel: Some(Channel {

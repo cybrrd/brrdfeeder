@@ -1,7 +1,0 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
-# SPDX-FileCopyrightText: 2026 Macawi LLC
-[Unit]
-Description=BRRDfeeder signed update mailbox
-
-# RETIRED: D44 pull-only uses the bounded release timer, never PathExists.
-# Kept as a source tombstone; install skips this file.

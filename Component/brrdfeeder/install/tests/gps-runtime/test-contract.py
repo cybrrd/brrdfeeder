@@ -7,6 +7,9 @@ import datetime
 import io
 import json
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from runtime_fixture import shipped, runtime as bundled
 import stat
 import tempfile
 from types import SimpleNamespace
@@ -87,8 +90,8 @@ class Runtime(unittest.TestCase):
         self.assertTrue(runtime.should_restart(state, [4], 700))
 
     def test_install_wiring(self):
-        source = (INSTALL/'brrdfeeder-install.sh').read_text()
-        self.assertIn('AddDevice=/run/brrdfeeder-gps/device:/dev/${GPS_SYMLINK}:rw', source)
+        source = shipped()
+        self.assertIn('AddDevice=/run/brrdfeeder-gps/device:/dev/cybrrd_gps:rw', source)
         self.assertIn('ExecStartPre=/usr/local/libexec/brrdfeeder-gps-runtime prepare', source)
         self.assertIn('OnUnitInactiveSec=5s', source)
         self.assertIn((INSTALL/'gps-runtime.py').read_text(), source)

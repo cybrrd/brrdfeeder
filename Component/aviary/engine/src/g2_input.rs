@@ -38,16 +38,16 @@ fn synchronised(result: libc::c_int, max_error_us: libc::c_long) -> Option<bool>
 }
 
 /// Where the receiver was at `received`: the GPS fix while it is as fresh as the published record asks,
-/// or else the position in the settings.
+/// or else the position in the settings, if they hold one.
 pub fn receiver_position(
     settings: &NodeLocation,
     fix: Option<&GpsFix>,
     received: SystemTime,
-) -> ReceiverPosition {
+) -> Option<ReceiverPosition> {
     let now = received.duration_since(UNIX_EPOCH).unwrap_or_default();
     let now_ms = now.as_millis() as i64;
     match fix.filter(|fix| now_ms - fix.fix_at_ms <= GPS_FIX_FRESH_THRESHOLD_MS) {
-        Some(fix) => ReceiverPosition {
+        Some(fix) => Some(ReceiverPosition {
             latitude: fix.lat,
             longitude: fix.lon,
             altitude_m: fix.altitude_reported.then_some(fix.alt_m),
@@ -58,13 +58,14 @@ pub fn receiver_position(
                 satellites: Some(fix.sat_count).filter(|n| *n > 0),
                 hdop: Some(fix.hdop).filter(|h| *h > 0.0),
             },
-        },
-        None => ReceiverPosition {
+        }),
+        // Settings without a position are zeros without a source.
+        None => settings.position_source.map(|_| ReceiverPosition {
             latitude: settings.lat,
             longitude: settings.lon,
             altitude_m: Some(settings.alt_m),
             source: ReceiverPositionSource::Configured,
-        },
+        }),
     }
 }
 
@@ -75,7 +76,7 @@ pub fn reception(
     monotonic: Duration,
     gps: &TimeTrust,
     kernel: Option<bool>,
-    position: ReceiverPosition,
+    position: Option<ReceiverPosition>,
 ) -> Reception {
     // This judges the record's clock only. What the engine reports about its clock is unchanged.
     let (clock_trust, clock_source) = match (gps.is_trusted(), kernel) {
@@ -472,7 +473,7 @@ mod tests {
             Duration::from_nanos(7),
             &TimeTrust::new(),
             Some(false),
-            SETTINGS,
+            Some(SETTINGS),
         )
     }
 
@@ -602,7 +603,13 @@ mod tests {
         for case in cases {
             let gps = if case["gps"] == true { &set } else { &unset };
             let kernel = case["kernel"].as_bool();
-            let r = reception(SystemTime::now(), Duration::ZERO, gps, kernel, SETTINGS);
+            let r = reception(
+                SystemTime::now(),
+                Duration::ZERO,
+                gps,
+                kernel,
+                Some(SETTINGS),
+            );
             let trust = match r.clock_trust {
                 ClockTrust::Trusted => "trusted",
                 ClockTrust::Untrusted => "untrusted",

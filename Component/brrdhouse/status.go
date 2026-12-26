@@ -246,14 +246,17 @@ func readStatusWithMemory(path string, now time.Time, hostMemory *memoryStatus) 
 	} else {
 		add("No Bluetooth inventory was reported.", "If Bluetooth reception is expected, check the adapter and ask your installer to verify Bluetooth capture is enabled.")
 	}
+	local := strings.EqualFold(s.Links.NATS, "disabled")
 	v.GPS = "No confirmed fix"
 	if g := s.Inventory.GPS; g != nil && g.State == "healthy" && g.Quality != nil && *g.Quality > 0 {
 		v.GPS = "Fix available"
-	} else {
+	} else if !local {
 		add("GPS has no confirmed fix.", gpsPlacement)
 	}
 	v.NATS = "Disconnected or unknown"
-	if strings.EqualFold(s.Links.NATS, "connected") {
+	if local {
+		v.NATS = "Cloud upload off"
+	} else if strings.EqualFold(s.Links.NATS, "connected") {
 		v.NATS = "Connected"
 	} else {
 		add("The engine is not connected to the messaging service.", "Check the unit's network cable or Wi-Fi and internet access. If other devices are online, ask your installer to check the engine connection.")

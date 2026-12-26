@@ -129,11 +129,7 @@ podman run --rm --network=none --read-only --cap-drop=all --security-opt=no-new-
     done
     test -s /etc/ld.so.cache
     /lib/ld-linux-aarch64.so.1 --list /usr/local/bin/brrdfeeder-engine
-    result=0
-    output=$(/lib/ld-linux-aarch64.so.1 /usr/local/bin/brrdfeeder-engine verify-blue 2>&1) || result=$?
-    printf "%s\nengine probe exit=%s\n" "$output" "$result"
-    test "$result" = 2
-    printf "%s\n" "$output" | grep -F "verify-blue: missing <file> argument"
+    /lib/ld-linux-aarch64.so.1 /usr/local/bin/brrdfeeder-engine --version | grep -Fx "BRRDfeeder engine '"$product_version"'"
     test ! -e /var/cache/ldconfig/aux-cache
     sha256sum /usr/local/bin/brrdfeeder-engine
   ' > "$build_tmp/runtime-smoke.txt" 2>&1

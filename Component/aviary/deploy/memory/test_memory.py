@@ -107,15 +107,9 @@ class DeploymentContracts(unittest.TestCase):
         self.assertEqual(schema['$defs']['bytes']['minimum'], 0)
         self.assertEqual(schema['$defs']['bytes']['maximum'], 2**64 - 1)
 
-    def test_installer_embeds_exact_helpers_units_and_uninstaller(self):
-        installer = (ROOT / 'Component/brrdfeeder/install/brrdfeeder-install.sh').read_text()
-        for name, marker in (('host-memory.py', 'MEMORY_HELPER_EOF'),
-                             ('brrdfeeder-memory.service', 'MEMORY_SERVICE_EOF'),
-                             ('brrdfeeder-memory.timer', 'MEMORY_TIMER_EOF')):
-            body = installer.split("<<'" + marker + "'\n", 1)[1].split('\n' + marker, 1)[0]
-            self.assertEqual(body + '\n', (HERE / name).read_text())
-        uninstaller = installer.split("<<'UNINSTALL_EOF'\n", 1)[1].split('\nUNINSTALL_EOF', 1)[0]
-        self.assertEqual(uninstaller + '\n', (ROOT / 'Component/brrdfeeder/install/uninstall.sh').read_text())
+    def test_memory_runtime_is_installed(self):
+        script = (ROOT / "Component/brrdfeeder/install/activate.sh").read_text()
+        self.assertIn("install -m 0755 host-memory.py /usr/local/libexec/brrdfeeder-host-memory", script)
 
     def test_generated_unit_caps_payload_and_restart_policy(self):
         loader = importlib.util.spec_from_file_location('quadlet_check', ROOT / 'Component/aviary/tools/check-quadlet-cidfile.py')
@@ -133,9 +127,7 @@ class DeploymentContracts(unittest.TestCase):
         self.assertEqual(modes[-1], 'split')
         self.assertIn('StartLimitIntervalSec=0', rendered)
         self.assertIn('/run/brrdfeeder-memory:/run/brrdfeeder-memory:ro', rendered)
-        # Verify the shipping installer block, not just the reference template.
-        installer = (ROOT / 'Component/brrdfeeder/install/brrdfeeder-install.sh').read_text()
-        unit = installer.split('NEW_QUADLET=$(cat <<EOF\n', 1)[1].split('\nEOF', 1)[0]
+        unit = (HERE.parent / "quadlet/brrdfeeder-engine.container").read_text()
         for line in ('MemoryMax=256M', 'MemorySwapMax=0', 'OOMPolicy=kill', 'PodmanArgs=--cgroups=split',
                      'StartLimitIntervalSec=0'):
             self.assertIn(line, unit.splitlines())

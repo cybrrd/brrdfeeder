@@ -1,20 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Macawi LLC
 use super::*;
-use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use tempfile::Builder;
-
-fn test_key() -> SigningKey {
-    let mut seed = [0; 32];
-    File::open("/dev/urandom")
-        .unwrap()
-        .read_exact(&mut seed)
-        .unwrap();
-    SigningKey::from_bytes(&seed)
-}
 
 fn record(key: &str, product: &str, vendor: &str, id: &str, strength: &str) -> Value {
     let hardware = if key == "RBM-0003" {
@@ -62,7 +52,7 @@ impl Drop for Scratch {
 
 struct Fixture {
     dir: Scratch,
-    key: SigningKey,
+    index_bytes: std::cell::RefCell<Vec<u8>>,
     rows: Vec<Value>,
 }
 impl Fixture {
@@ -70,7 +60,7 @@ impl Fixture {
         let dir = Scratch::new();
         let f = Self {
             dir,
-            key: test_key(),
+            index_bytes: Default::default(),
             rows: vec![
                 record(
                     "RBM-0003",
@@ -94,13 +84,11 @@ impl Fixture {
     fn path(&self, name: &str) -> std::path::PathBuf {
         self.dir.path().join(name)
     }
-    fn signed(&self, name: &str, data: &[u8]) {
+    fn write(&self, name: &str, data: &[u8]) {
         fs::write(self.path(name), data).unwrap();
-        fs::write(
-            self.path(&format!("{name}.sig")),
-            self.key.sign(data).to_bytes(),
-        )
-        .unwrap();
+        if name == INDEX {
+            self.index_bytes.replace(data.to_vec());
+        }
     }
     fn index(&self) -> Value {
         serde_json::from_slice(&fs::read(self.path(INDEX)).unwrap()).unwrap()
@@ -110,35 +98,22 @@ impl Fixture {
         for row in &self.rows {
             let bytes = serde_json::to_vec(row).unwrap();
             let key = row["key"].as_str().unwrap();
-            self.signed(&format!("{key}.json"), &bytes);
+            self.write(&format!("{key}.json"), &bytes);
             members.push(json!({"key":key,"sha256":hex::encode(Sha256::digest(bytes))}));
         }
-        self.signed(
+        self.write(
             INDEX,
             &serde_json::to_vec(&json!({"format":"brrd.catalogue.v1","models":members})).unwrap(),
         );
     }
     fn load(&self) -> Result<VerifiedCatalogue, String> {
-        verify(self.dir.path(), &self.key.verifying_key())
+        verify(self.dir.path(), &self.index_bytes.borrow())
     }
     fn refused(&self, reason: &str) {
         assert!(
             self.load().unwrap_err().contains(reason),
             "expected {reason}"
         );
-    }
-    fn wrong_key(&self) {
-        let other = test_key();
-        for name in [INDEX, "RBM-0003.json", "RBM-0008.json"] {
-            let bytes = fs::read(self.path(name)).unwrap();
-            fs::write(
-                self.path(&format!("{name}.sig")),
-                other.sign(&bytes).to_bytes(),
-            )
-            .unwrap();
-        }
-        assert!(verify(self.dir.path(), &other.verifying_key()).is_ok());
-        self.refused("invalid signature for catalogue.json");
     }
 }
 #[test]
@@ -165,21 +140,19 @@ fn committed_catalogue() {
     }
     VerifiedCatalogue::load(copy.path()).unwrap();
     for name in [INDEX, "RBM-0003.json", "RBM-0008.json"] {
-        for suffix in ["", ".sig"] {
-            let path = copy.path().join(format!("{name}{suffix}"));
-            let mut bytes = fs::read(&path).unwrap();
-            bytes[0] ^= 1;
-            fs::write(&path, &bytes).unwrap();
-            let reason = if name != INDEX && suffix.is_empty() {
-                format!("digest mismatch for {name}")
-            } else {
-                format!("invalid signature for {name}")
-            };
-            assert_eq!(VerifiedCatalogue::load(copy.path()).unwrap_err(), reason);
-            bytes[0] ^= 1;
-            fs::write(&path, bytes).unwrap();
-            VerifiedCatalogue::load(copy.path()).unwrap();
-        }
+        let path = copy.path().join(name);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[0] ^= 1;
+        fs::write(&path, &bytes).unwrap();
+        let reason = if name != INDEX {
+            format!("digest mismatch for {name}")
+        } else {
+            "catalogue index differs from release".to_owned()
+        };
+        assert_eq!(VerifiedCatalogue::load(copy.path()).unwrap_err(), reason);
+        bytes[0] ^= 1;
+        fs::write(&path, bytes).unwrap();
+        VerifiedCatalogue::load(copy.path()).unwrap();
     }
 }
 
@@ -194,34 +167,16 @@ fn complete_catalogue() {
     );
 }
 #[test]
-fn unsigned() {
+fn missing_index() {
     let f = Fixture::new();
-    fs::remove_file(f.path("catalogue.json.sig")).unwrap();
-    f.refused("cannot open catalogue.json.sig");
+    fs::remove_file(f.path(INDEX)).unwrap();
+    f.refused("cannot open catalogue.json");
 }
 #[test]
 fn different_bytes_before_parsing() {
     let f = Fixture::new();
     fs::write(f.path(INDEX), b"{").unwrap();
-    f.refused("invalid signature for catalogue.json");
-}
-#[test]
-fn unrelated_key() {
-    Fixture::new().wrong_key();
-}
-#[test]
-fn release_feed_key_is_not_catalogue_authority() {
-    Fixture::new().wrong_key();
-}
-#[test]
-fn host_updater_key_is_not_catalogue_authority() {
-    Fixture::new().wrong_key();
-}
-#[test]
-fn truncated_signature() {
-    let f = Fixture::new();
-    fs::write(f.path("catalogue.json.sig"), [0; 63]).unwrap();
-    f.refused("invalid signature length");
+    f.refused("catalogue index differs from release");
 }
 #[test]
 fn altered_model() {
@@ -242,18 +197,6 @@ fn missing_model() {
     f.refused("cannot open RBM-0003.json");
 }
 #[test]
-fn unsigned_model() {
-    let f = Fixture::new();
-    fs::remove_file(f.path("RBM-0003.json.sig")).unwrap();
-    f.refused("cannot open RBM-0003.json.sig");
-}
-#[test]
-fn swapped_model_signatures() {
-    let f = Fixture::new();
-    fs::copy(f.path("RBM-0008.json.sig"), f.path("RBM-0003.json.sig")).unwrap();
-    f.refused("invalid signature for RBM-0003.json");
-}
-#[test]
 fn model_symlink() {
     let f = Fixture::new();
     fs::remove_file(f.path("RBM-0003.json")).unwrap();
@@ -262,7 +205,7 @@ fn model_symlink() {
 }
 
 #[test]
-fn strict_signed_index() {
+fn strict_release_index() {
     let f = Fixture::new();
     let original = f.index();
     for (field, value, reason) in [
@@ -272,7 +215,7 @@ fn strict_signed_index() {
     ] {
         let mut index = original.clone();
         index["models"][1][field] = value.into();
-        f.signed(INDEX, &serde_json::to_vec(&index).unwrap());
+        f.write(INDEX, &serde_json::to_vec(&index).unwrap());
         f.refused(reason);
     }
     for (bytes, reason) in [
@@ -286,12 +229,12 @@ fn strict_signed_index() {
         ),
         (br#"{"models":["#, "invalid catalogue JSON"),
     ] {
-        f.signed(INDEX, bytes);
+        f.write(INDEX, bytes);
         f.refused(reason);
     }
 }
 #[test]
-fn strict_signed_models() {
+fn strict_release_models() {
     let mut f = Fixture::new();
     let original = f.rows[0].clone();
     for (field, value, reason) in [
@@ -349,46 +292,27 @@ fn parser_properties() {
 }
 
 #[test]
-fn supplied_key_signer_and_reviewed_models() {
+fn built_index_and_reviewed_models() {
     use std::process::Command;
     let temp = Scratch::new();
     let root = temp.path();
-    let pem = root.join("ephemeral.pem");
     let component = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    assert!(
-        Command::new("openssl")
-            .args(["genpkey", "-algorithm", "ED25519", "-out"])
-            .arg(&pem)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let public = Command::new("openssl")
-        .args(["pkey", "-in"])
-        .arg(&pem)
-        .args(["-pubout", "-outform", "DER"])
-        .output()
-        .unwrap();
-    assert!(public.status.success());
-    let key = VerifyingKey::from_bytes(public.stdout[12..].try_into().unwrap()).unwrap();
     let path = root.join("signed");
     let result = Command::new("python3")
-        .arg(component.join("tools/sign-catalogue.py"))
-        .arg(&pem)
+        .arg(component.join("tools/build-catalogue.py"))
         .arg(component.join("catalogue-src"))
         .arg(&path)
         .output()
         .unwrap();
-    fs::remove_file(pem).unwrap();
     assert!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    let c = verify(&path, &key).unwrap();
+    let c = VerifiedCatalogue::load(&path).unwrap();
     assert_eq!(c.models()[0].key, "RBM-0003");
     assert_eq!(c.models()[1].strength, Strength::Candidate);
-    // Independent digest oracle over the exact bytes delivered by the signer.
+    // Independent digest oracle over the exact bytes delivered in the release.
     let digest = Command::new("sha256sum")
         .arg(path.join(INDEX))
         .output()
@@ -595,10 +519,10 @@ fn authenticated_nested_duplicate_and_truncated_model() {
             "invalid catalogue JSON",
         ),
     ] {
-        f.signed("RBM-0003.json", bytes);
+        f.write("RBM-0003.json", bytes);
         let mut index = f.index();
         index["models"][0]["sha256"] = hex::encode(Sha256::digest(bytes)).into();
-        f.signed(INDEX, &serde_json::to_vec(&index).unwrap());
+        f.write(INDEX, &serde_json::to_vec(&index).unwrap());
         f.refused(reason);
     }
 }

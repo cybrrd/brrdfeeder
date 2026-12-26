@@ -95,7 +95,7 @@
   "join_limit": "Pieces of exactly 1650 bytes together are one advertisement; one byte more is not."
  },
   "receiver_position": {
-    "note": "Where the receiver was, in every record. A GPS fix is used while it is at most 30 s old at reception, as in the published record; otherwise the configured position is, named as such. A value the GPS did not report is absent, never zero. Ages are milliseconds before reception, by the receiver's clock.",
+    "note": "Where the receiver was, in every record. A GPS fix is used while it is at most 30 s old at reception, as in the published record; otherwise the configured position is, named as such. Where the settings hold none either, the record says unknown and gives no coordinates. A value the GPS did not report is absent, never zero. Ages are milliseconds before reception, by the receiver's clock.",
     "configured": {"latitude": 40.5, "longitude": -95.25, "altitude_m": 320.1},
     "fix": {"latitude": 41.125, "longitude": -96.75, "altitude_m": 301.3, "fix_quality": 1, "satellites": 9, "hdop": 0.9, "measured_at_ms": 1766700000000},
     "cases": [
@@ -104,9 +104,13 @@
       {"age_ms": 30000, "source": "gps"},
       {"age_ms": 30001, "source": "configured"},
       {"age_ms": 10, "source": "gps", "not_reported": ["altitude_m"]},
-      {"age_ms": 10, "source": "gps", "not_reported": ["satellites", "hdop"]}
+      {"age_ms": 10, "source": "gps", "not_reported": ["satellites", "hdop"]},
+      {"age_ms": null, "configured": false, "source": "unknown"},
+      {"age_ms": 30001, "configured": false, "source": "unknown"},
+      {"age_ms": 30000, "configured": false, "source": "gps"}
     ],
     "configured_record": {"source": "configured", "latitude": 40.5, "longitude": -95.25, "altitude_m": 320.1},
+    "unknown_record": {"source": "unknown"},
     "gps_record": {"source": "gps", "latitude": 41.125, "longitude": -96.75, "altitude_m": 301.3, "fix_quality": 1, "satellites": 9, "hdop": 0.9, "measured_at_utc": "2025-12-25T22:00:00.000000Z"}
   }
 }

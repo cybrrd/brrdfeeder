@@ -152,6 +152,10 @@ Counting what the operating system dropped reads one number from the open captur
 one from the open Bluetooth socket. It touches no file, and the projected path set is
 identical.
 
+The receiver's position in each record comes from the settings already read and from
+the GPS sensor's last fix in memory. No file is opened or named, and the projected
+path set is identical.
+
 ## Helper 5 qualification tools (0.9.1 candidate)
 
 The helper target/diagnostic changes alter string expressions but introduce no

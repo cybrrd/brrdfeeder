@@ -12,7 +12,7 @@ mod support;
 
 use cybrrd_rid_protocol::ble::{BleDecoder, BleMeta, BlePhy};
 use cybrrd_rid_protocol::router::ingest_frame;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use support::{bytes, vectors};
 
@@ -45,6 +45,7 @@ const MEMBERS: &[(&str, &[&str])] = &[
         ],
     ),
     ("RX-RAW", &["/reception/raw_frame_hex"]),
+    ("RX-POSITION", &["/reception/receiver_position"]),
     ("RX-RADIO", &["/reception/transport", "/reception/rssi_dbm"]),
     (
         "RX-IDENTITY",
@@ -292,13 +293,21 @@ fn g2_records_match_preregistered_predictions() {
                         && r["node"]["software_version"] == support::VERSION,
                 );
                 score(
+                    "RX-POSITION",
+                    reception["receiver_position"]
+                        == json!({
+                            "source": "configured", "latitude": 40.5, "longitude": -95.25,
+                            "altitude_m": 320.1,
+                        }),
+                );
+                score(
                     "OWNER-VERSION-STAMP",
                     r["ecologee_protocol"] == "RemoteID_F3411_22a"
-                        && r["ecologee_protocol_version"] == "0.4.0",
+                        && r["ecologee_protocol_version"] == "0.5.0",
                 );
                 score(
                     "TGN-4.4-VERSION",
-                    r["generation"] == "G2" && r["ecologee_protocol_version"] == "0.4.0",
+                    r["generation"] == "G2" && r["ecologee_protocol_version"] == "0.5.0",
                 );
                 for (_, lat, lon) in systems.iter().filter(|(h, _, _)| hex.contains(h.as_str())) {
                     let near = |got: &Value, want: &Value| {

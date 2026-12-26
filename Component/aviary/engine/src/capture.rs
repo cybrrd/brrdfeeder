@@ -24,7 +24,7 @@ use crate::watchdog::CaptureLiveness;
 /// boundary agree on "what's stale." Beyond this, the stamper falls
 /// back to config-static — a sensor that lost lock 10 minutes ago is
 /// not telling the truth about where the witness is RIGHT NOW.
-const GPS_FIX_FRESH_THRESHOLD_MS: i64 = 30_000;
+pub(crate) const GPS_FIX_FRESH_THRESHOLD_MS: i64 = 30_000;
 
 /// Wave 7.3a: pick the Node identity to stamp into this frame.
 ///
@@ -1021,6 +1021,7 @@ mod tests {
             hdop: 1.2,
             fix_at_ms: now_ms - 1_000, // 1s ago, well inside threshold
             gps_utc_ms: Some(now_ms - 1_000),
+            altitude_reported: true,
         }
     }
 

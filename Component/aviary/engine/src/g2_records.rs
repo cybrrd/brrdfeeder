@@ -9,10 +9,13 @@
 
 use crate::clock_discipline::TimeTrust;
 use crate::g2_input::{
-    event_transport, kernel_synchronised, reception, reports, wifi, wifi_transport, Advertisement,
-    Joiner, Report,
+    event_transport, kernel_synchronised, receiver_position, reception, reports, wifi,
+    wifi_transport, Advertisement, Joiner, Report,
 };
 use crate::node_config::G2RecordsYaml;
+use crate::sensor_gps::GpsFix;
+use arc_swap::ArcSwap;
+use cybrrd_rid_protocol::models::NodeLocation;
 use cybrrd_rid_protocol::record::{Radio, Reception, Recorder, Transport};
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
@@ -58,10 +61,17 @@ enum Item {
 struct Shared {
     start: Instant,
     trust: Arc<TimeTrust>,
+    place: Place,
     /// Frames the full queue turned away.
     lost: [AtomicU64; 4],
     /// Frames the operating system dropped before a receive loop could read them, on each of `RADIOS`.
     unseen: [AtomicU64; 2],
+}
+
+/// What says where the receiver is.
+pub struct Place {
+    pub settings: NodeLocation,
+    pub gps: Arc<ArcSwap<Option<GpsFix>>>,
 }
 
 /// Turns the system's running total for one open receiver into the increase since the last reading.
@@ -82,25 +92,37 @@ pub struct Tap {
 }
 
 /// Start recording. `node_id` and the engine's own version go into every record.
-pub fn start(cfg: G2RecordsYaml, node_id: &str, trust: Arc<TimeTrust>) -> io::Result<Tap> {
+pub fn start(
+    cfg: G2RecordsYaml,
+    node_id: &str,
+    trust: Arc<TimeTrust>,
+    place: Place,
+) -> io::Result<Tap> {
     println!(
         "[g2-records] writing G2 records to {}, at most {} files of {} bytes; nothing is sent",
         cfg.directory.display(),
         cfg.max_files,
         cfg.max_bytes
     );
-    let (tap, writer) = prepare(cfg, node_id, trust, QUEUE);
+    let (tap, writer) = prepare(cfg, node_id, trust, place, QUEUE);
     std::thread::Builder::new()
         .name("g2-records".into())
         .spawn(move || writer.run())?;
     Ok(tap)
 }
 
-fn prepare(cfg: G2RecordsYaml, node: &str, trust: Arc<TimeTrust>, size: usize) -> (Tap, Writer) {
+fn prepare(
+    cfg: G2RecordsYaml,
+    node: &str,
+    trust: Arc<TimeTrust>,
+    place: Place,
+    size: usize,
+) -> (Tap, Writer) {
     let (queue, items) = sync_channel(size);
     let shared = Arc::new(Shared {
         start: Instant::now(),
         trust,
+        place,
         lost: Default::default(),
         unseen: Default::default(),
     });
@@ -205,7 +227,10 @@ impl Tap {
     }
 
     fn reception(&self, at: SystemTime, monotonic: Duration) -> Reception {
-        reception(at, monotonic, &self.shared.trust, kernel_synchronised())
+        let Shared { trust, place, .. } = &*self.shared;
+        let fix = place.gps.load();
+        let position = receiver_position(&place.settings, fix.as_ref().as_ref(), at);
+        reception(at, monotonic, trust, kernel_synchronised(), position)
     }
 
     fn offer(&self, transport: Transport, item: Item) {

@@ -60,6 +60,9 @@ pub struct GpsFix {
     /// time anchor used to discipline the system clock — atomic-clock truth,
     /// independent of the node's (possibly stale, no-RTC) wall clock.
     pub gps_utc_ms: Option<i64>,
+    /// False when the receiver sent no altitude and `alt_m` is zero for want of one.
+    #[serde(skip)]
+    pub altitude_reported: bool,
 }
 
 /// The sensor. Hold + spawn via `Sensor::start`.
@@ -333,6 +336,7 @@ fn parse_nmea_line(parser: &mut Nmea, line: &str) -> Option<GpsFix> {
         hdop,
         fix_at_ms: now_unix_ms(),
         gps_utc_ms: gps_utc_ms_from(parser),
+        altitude_reported: gga.altitude.is_some(),
     })
 }
 
@@ -634,6 +638,11 @@ mod tests {
         assert_eq!(fix.fix_quality, 1, "fix_quality = 1 (GPS)");
         assert_eq!(fix.sat_count, 8, "sat_count = 8");
         assert!(fix.hdop > 0.0 && fix.hdop < 5.0, "hdop in plausible range");
+        assert!(fix.altitude_reported);
+
+        let line = nmea_with_checksum("GPGGA,123519,4030.0000,N,09515.0000,W,1,08,0.9,,M,,M,,");
+        let fix = parse_nmea_line(&mut Nmea::default(), &line).expect("a fix without altitude");
+        assert!(!fix.altitude_reported);
     }
 
     /// D32 freshness boundary: parser state is not a new position observation.

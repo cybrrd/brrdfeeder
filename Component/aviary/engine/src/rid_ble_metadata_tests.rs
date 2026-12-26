@@ -291,6 +291,16 @@ fn a_report_gives_the_g2_record_its_framing() {
         std::time::Duration::ZERO,
         &crate::clock_discipline::TimeTrust::new(),
         None,
+        crate::g2_input::receiver_position(
+            &cybrrd_rid_protocol::models::NodeLocation {
+                lat: 1.0,
+                lon: 2.0,
+                alt_m: 3.0,
+                position_source: None,
+            },
+            None,
+            std::time::UNIX_EPOCH,
+        ),
     );
     let mut recorder = Recorder::new("test-node", "0.0.0-test", || [7; 16]);
     let mut record = |id: &str, mut h: [u8; 24]| {

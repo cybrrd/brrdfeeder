@@ -442,12 +442,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // cold-booted feeder stamps frames with a stale clock that the Bohr Spool
     // drops as a causality violation.
     let time_trust = Arc::new(clock_discipline::TimeTrust::new());
-    // Local files only, and only when configured. A failure to start must not stop reception.
-    let g2_records = cfg.capture.g2_records.clone().and_then(|config| {
-        g2_records::start(config, &node.id, Arc::clone(&time_trust))
-            .inspect_err(|error| eprintln!("[g2-records] not started: {error}"))
-            .ok()
-    });
     credential_renewal::start(
         cfg.backhaul.credentials_path.clone(),
         node.id.clone(),
@@ -461,6 +455,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // the capture loop's audit-envelope stamper; Wave 7.3b the heartbeat GPS
     // surface.
     let gps_latest: Arc<ArcSwap<Option<GpsFix>>> = Arc::new(ArcSwap::from_pointee(None));
+    // Local files only, and only when configured. A failure to start must not stop reception.
+    let g2_records = cfg.capture.g2_records.clone().and_then(|config| {
+        let place = g2_records::Place {
+            settings: node.location.clone(),
+            gps: Arc::clone(&gps_latest),
+        };
+        g2_records::start(config, &node.id, Arc::clone(&time_trust), place)
+            .inspect_err(|error| eprintln!("[g2-records] not started: {error}"))
+            .ok()
+    });
     let gps_latest_for_task = Arc::clone(&gps_latest);
     let keeper_time_trust = Arc::clone(&time_trust);
     let clock_policy = cfg.sensors.gps.clock.clone();

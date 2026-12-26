@@ -8,7 +8,7 @@ mod support;
 
 use cybrrd_rid_protocol::observation::{AddressType, Controller, EventType, Phy};
 use cybrrd_rid_protocol::record::{
-    Channel, ChannelSource, ClockTrust, Radio, Reception, Transport,
+    Channel, ChannelSource, ClockTrust, Radio, ReceiverPosition, Reception, Transport,
 };
 use serde_json::{json, Value};
 use support::{advertisement, bytes, controller, hex, reception, record, recorder, vectors};
@@ -423,6 +423,7 @@ fn the_receiver_evidence_is_written_as_given() {
             "clock_trust": "trusted", "clock_source": "gps", "transport": "wifi_beacon",
             "rssi_dbm": -60, "channel": 6, "frequency_mhz": 2437, "channel_source": "radiotap",
             "band": "2.4GHz",
+            "receiver_position": {"source": "configured", "latitude": 40.5, "longitude": -95.25, "altitude_m": 320.1},
             "data_rate_kbps": 5_500, "raw_frame_hex": hex(&raw),
         })
     );
@@ -439,9 +440,32 @@ fn the_receiver_evidence_is_written_as_given() {
         json!({
             "received_at_utc": "2026-12-21T12:00:00.250000Z", "monotonic_ns": 5_000_000_000_u64,
             "clock_trust": "unknown", "clock_source": "system", "transport": "wifi_beacon",
+            "receiver_position": {"source": "configured", "latitude": 40.5, "longitude": -95.25, "altitude_m": 320.1},
             "raw_frame_hex": hex(&raw),
         })
     );
+    // A fix has its time and quality. A value that is no number is left out.
+    let fix = Reception {
+        position: support::FIX,
+        ..reception(0)
+    };
+    let mut want = json!({
+        "source": "gps", "latitude": 41.125, "longitude": -96.75, "altitude_m": 301.3,
+        "measured_at_utc": "2026-12-21T11:59:59.350000Z", "fix_quality": 1, "satellites": 9,
+        "hdop": 0.9,
+    });
+    let r = recorder().wifi(&raw, &fix)[0]["reception"]["receiver_position"].clone();
+    assert_eq!(r, want);
+    let bad = Reception {
+        position: ReceiverPosition {
+            altitude_m: Some(f32::NAN),
+            ..support::FIX
+        },
+        ..fix
+    };
+    want.as_object_mut().expect("object").remove("altitude_m");
+    let r = recorder().wifi(&raw, &bad)[0]["reception"]["receiver_position"].clone();
+    assert_eq!(r, want);
     assert_eq!(
         recorder().wifi(&raw, &untrusted())[0]["reception"]["clock_trust"],
         "untrusted"

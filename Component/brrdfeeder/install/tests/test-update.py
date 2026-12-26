@@ -208,7 +208,7 @@ class Update(unittest.TestCase):
             (host / name).write_text("data")
         tools = self.work / "tools"
         tools.mkdir()
-        for name, does in {"dpkg": "", "udevadm": "", "systemctl": "", "id": "echo 990", "getent": "echo dialout:x:20:"}.items():
+        for name, does in {"dpkg": "", "udevadm": "", "systemctl": f"echo $* >> {self.work}/systemctl", "id": "echo 990", "getent": "echo dialout:x:20:"}.items():
             (tools / name).write_text("#!/bin/sh\n" + does + "\n")
             (tools / name).chmod(0o755)
         script = runtime()["activate.sh"]
@@ -217,6 +217,8 @@ class Update(unittest.TestCase):
         script = script.replace("/opt/brrdfeeder", str(self.app.ROOT))
         subprocess.run(["bash", "-s", "0.95.0", "latest"], input=script, text=True, check=True,
                        env={**os.environ, "PATH": str(tools) + ":" + os.environ["PATH"]})
+        # brrd-hostd too: its package does not enable it again after an uninstall.
+        self.assertIn("enable brrd-hostd.service", (self.work / "systemctl").read_text().splitlines())
         self.assertTrue((host / self.app.BLUETOOTH).is_file())
         self.assertTrue((host / "usr/local/bin/brrdfeeder").is_symlink())
         self.app.run.reset_mock()

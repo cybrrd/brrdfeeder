@@ -34,3 +34,5 @@ udevadm trigger --subsystem-match=tty --action=add
 udevadm trigger --subsystem-match=rfkill --action=add
 systemctl daemon-reload
 systemctl enable --now brrdfeeder-{memory,gps-runtime,ble-takeover,update}.timer
+# Its package enables it on a first install only, not on one that follows an uninstall.
+systemctl enable brrd-hostd.service

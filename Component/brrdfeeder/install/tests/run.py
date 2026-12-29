@@ -22,6 +22,7 @@ ROOT = HERE.parents[3]
 INSTALL = ROOT/'Component/brrdfeeder/install'
 BASELINES = [
     'test-update.py',
+    'test-publish.py',
     'ble-hotplug/test-contract.py',
     'wifi-capture-identity/test-contract.py',
     'credential-renewal/test-contract.py',

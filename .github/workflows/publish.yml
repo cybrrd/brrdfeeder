@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Macawi LLC
+name: Publish signed release
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Number of the build run, from its web address
+        required: true
+      signature:
+        description: manifest.sig as one line of base64
+        required: true
+permissions: {}
+concurrency: release
+jobs:
+  publish:
+    if: github.repository == 'cybrrd/brrdfeeder' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: Verify the signature and every file, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}
+          RUN_ID: ${{ inputs.run_id }}
+          SIGNATURE: ${{ inputs.signature }}
+        run: bash .github/scripts/publish-release.sh publish

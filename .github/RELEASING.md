@@ -31,21 +31,24 @@ openssl pkeyutl -verify -rawin -pubin -inkey "$PUBLIC_PEM" -in manifest.json -si
 python3 -c 'import json; print("".join(h+"  "+n+"\n" for n,h in json.load(open("manifest.json"))["sha256"].items()),end="")' | sha256sum -c -
 ```
 
-Publish from the signed directory with the release tag at the built commit.
-Use a new version for changed bytes. Keep all assets for each release.
+Run **Publish signed release** on `main` with the number of the build run and
+the signature. The signature is public. The signing key never goes to GitHub.
 
 ```sh
-gh release create v0.95.2 --repo cybrrd/brrdfeeder --verify-tag --latest --generate-notes manifest.json manifest.sig brrdfeeder-install.sh runtime.tar *.oci.tar brrdhostutils_0.95.2_arm64.deb
+gh workflow run publish.yml --repo cybrrd/brrdfeeder -f run_id="$RUN" -f signature="$(base64 -w0 manifest.sig)"
 ```
 
-To promote a release, copy its original manifest and signature to the
-`stable` release. On first promotion, create that release as a prerelease
-so it does not replace GitHub's latest release. On later promotions update
-only those two assets. A check between the two writes can fail verification
+The workflow checks the signature and all files with the installer's own code,
+uploads them as a draft, checks the uploaded copies, then tags the built commit
+and publishes. A release tag cannot be moved or deleted, so changed bytes need
+a new version. If it stops after creating a draft, delete the draft and run it
+again. If it stopped after creating the tag, publish the checked draft by hand.
+
+To promote a release, run **Promote release to stable** with its version. It
+checks the published files, then copies the original manifest and signature to
+the `stable` prerelease. A check between the two writes can fail verification
 and retry on the next run. Artifact downloads always use the signed version.
 
 ```sh
-gh release create stable --repo cybrrd/brrdfeeder --target "$COMMIT" --prerelease --title stable --notes "Promoted BRRDfeeder release" manifest.json manifest.sig
-# Subsequent promotions
-gh release upload stable --repo cybrrd/brrdfeeder --clobber manifest.json manifest.sig
+gh workflow run promote.yml --repo cybrrd/brrdfeeder -f version=0.95.3
 ```

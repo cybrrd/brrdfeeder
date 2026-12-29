@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Macawi LLC
+name: Promote release to stable
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published version, such as 0.95.3
+        required: true
+permissions: {}
+concurrency: release
+jobs:
+  promote:
+    if: github.repository == 'cybrrd/brrdfeeder' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: Verify the published release, then move the stable channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}
+          VERSION: ${{ inputs.version }}
+        run: bash .github/scripts/publish-release.sh promote
